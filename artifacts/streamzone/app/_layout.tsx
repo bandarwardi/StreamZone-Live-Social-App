@@ -36,10 +36,10 @@ function RootLayoutNav() {
       <Stack.Screen name="wallet" />
       <Stack.Screen name="income" />
       <Stack.Screen name="store" />
-      <Stack.Screen name="free" />
       <Stack.Screen name="ranking" />
       <Stack.Screen name="auth" />
       <Stack.Screen name="setup" />
+      <Stack.Screen name="settings" />
       <Stack.Screen name="chat/[id]" />
       <Stack.Screen name="call/[id]" />
       <Stack.Screen name="history" />
