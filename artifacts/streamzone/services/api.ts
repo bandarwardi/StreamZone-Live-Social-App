@@ -544,38 +544,6 @@ export interface AppNotification {
   createdAt: string;
 }
 
-export type WithdrawalStatus =
-  | 'pending' | 'under_review' | 'approved' | 'processing' | 'paid'
-  | 'rejected' | 'cancelled' | 'failed' | 'reconciliation_required';
-
-export type WithdrawalRecord = {
-  id: string;
-  requestId: string;
-  payoutMethodId: string;
-  diamonds: number;
-  currency: string;
-  diamondsPerUsd: number;
-  grossAmountMinor: number;
-  feeBps: number;
-  feeAmountMinor: number;
-  netAmountMinor: number;
-  status: WithdrawalStatus;
-  createdAt: string;
-  updatedAt: string;
-  reason?: string;
-  paymentReference?: string;
-  canCancel: boolean;
-  timeline: { status: WithdrawalStatus; at: string }[];
-};
-
-export const getWithdrawal = async (withdrawalId: string): Promise<WithdrawalRecord> => {
-  if (typeof withdrawalId !== 'string' || !/^[a-f\d]{24}$/i.test(withdrawalId)) {
-    throw new Error('Invalid withdrawal ID');
-  }
-  const response = await api.get(`/withdrawals/${encodeURIComponent(withdrawalId)}`);
-  return response.data;
-};
-
 export const getNotifications = async (
   page = 1,
   limit = 20,

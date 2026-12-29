@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -11,25 +12,11 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeColors } from '@/constants/colors';
-import { getWithdrawal, WithdrawalRecord, WithdrawalStatus } from '@/services/api';
+import { useQueryClient } from '@tanstack/react-query';
+import { cancelWithdrawal, getWithdrawal, type Withdrawal } from '@/services/withdrawals';
+import { Button, errorMessage, money, statusColor as colorForStatus, statusLabels } from './withdrawals/ui';
 import { socketService } from '@/services/socketService';
 import { useAuth } from '@/store/authStore';
-
-const statusLabels: Record<WithdrawalStatus, string> = {
-  pending: 'Pending',
-  under_review: 'Under review',
-  approved: 'Approved',
-  processing: 'Payment processing',
-  paid: 'Paid',
-  rejected: 'Rejected',
-  cancelled: 'Cancelled',
-  failed: 'Payment failed',
-  reconciliation_required: 'Under reconciliation',
-};
-
-function money(minor: number, currency: string) {
-  return `${(minor / 100).toFixed(2)} ${currency}`;
-}
 
 export function WithdrawalDetailsScreen({
   withdrawalId,
@@ -42,10 +29,12 @@ export function WithdrawalDetailsScreen({
 }) {
   const insets = useSafeAreaInsets();
   const { user, isInitializing } = useAuth();
-  const [withdrawal, setWithdrawal] = useState<WithdrawalRecord | null>(null);
+  const [withdrawal, setWithdrawal] = useState<Withdrawal | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+  const client = useQueryClient();
 
   const load = useCallback(async (silent = false) => {
     if (!/^[a-f\d]{24}$/i.test(withdrawalId)) {
@@ -103,8 +92,29 @@ export function WithdrawalDetailsScreen({
     setRefreshing(true);
     void load(true);
   };
-  const statusColor = withdrawal?.status === 'paid' ? '#22c55e' :
-    ['rejected', 'cancelled', 'failed'].includes(withdrawal?.status ?? '') ? palette.destructive : palette.cyan;
+  const statusColor = withdrawal ? colorForStatus(withdrawal.status, palette) : palette.cyan;
+
+  const cancel = async () => {
+    if (cancelling) return;
+    setCancelling(true);
+    try {
+      setWithdrawal(await cancelWithdrawal(withdrawalId));
+    } catch (failure) {
+      Alert.alert('Could not cancel', errorMessage(failure, 'Check the current status before trying again.'));
+      // The review may have started, or the cancellation may have gone through.
+      await load(true);
+    } finally {
+      setCancelling(false);
+      for (const key of ['withdrawal-history', 'withdrawal-settings', 'earnings-summary']) {
+        void client.invalidateQueries({ queryKey: [key, user?._id] });
+      }
+    }
+  };
+  const confirmCancel = () =>
+    Alert.alert('Cancel this withdrawal?', 'The reserved diamonds will return to your available earnings.', [
+      { text: 'Keep request', style: 'cancel' },
+      { text: 'Cancel request', style: 'destructive', onPress: () => void cancel() },
+    ]);
 
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
@@ -150,6 +160,9 @@ export function WithdrawalDetailsScreen({
             <Text style={[styles.cardTitle, { color: palette.foreground }]}>Request</Text>
             <DetailRow label="Request ID" value={withdrawal.requestId} palette={palette} ltr />
             <DetailRow label="Created" value={new Date(withdrawal.createdAt).toLocaleString()} palette={palette} />
+            {withdrawal.destination ? (
+              <DetailRow label="Payout method" value={`${withdrawal.destination.label} · ${withdrawal.destination.maskedDestination}`} palette={palette} />
+            ) : null}
             <DetailRow label="Diamonds reserved" value={withdrawal.diamonds.toLocaleString()} palette={palette} />
           </View>
 
@@ -174,6 +187,11 @@ export function WithdrawalDetailsScreen({
             ))}
             {withdrawal.reason ? <Text style={[styles.reason, { color: palette.mutedForeground }]}>{withdrawal.reason}</Text> : null}
           </View>
+          {withdrawal.canCancel ? (
+            <View style={{ marginBottom: 12 }}>
+              <Button label="Cancel request" palette={palette} secondary busy={cancelling} onPress={confirmCancel} />
+            </View>
+          ) : null}
           <Text style={[styles.refreshHint, { color: palette.mutedForeground }]}>This page updates when the request changes. Pull down to refresh.</Text>
         </ScrollView>
       ) : null}
