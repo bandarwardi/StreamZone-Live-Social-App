@@ -101,6 +101,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             await AsyncStorage.removeItem('livewave-access-token');
             await AsyncStorage.removeItem('livewave-refresh-token');
             setUser(null);
+            useStreamStore.getState().setBalances({ coins: 0, diamonds: 0 });
             setDemoLoggedIn(false);
             socketService.disconnect();
           }
@@ -352,52 +353,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const endSession = async () => {
+    await AsyncStorage.removeItem('livewave-access-token');
+    await AsyncStorage.removeItem('livewave-refresh-token');
+    setUser(null);
+    setDemoLoggedIn(false);
+    socketService.disconnect();
+    // Balances belong to the account that just left.
+    useStreamStore.getState().setBalances({ coins: 0, diamonds: 0 });
+  };
+
+  const signOutProviders = async () => {
+    if (Platform.OS === 'web') {
+      await auth.signOut();
+      return;
+    }
+    await nativeSignOut();
+    try {
+      await getGoogleSignin().signOut();
+    } catch (e) {}
+  };
+
   const logout = async () => {
     try {
-      if (Platform.OS === 'web') {
-        await auth.signOut();
-      } else {
-        await nativeSignOut();
-        try {
-          await getGoogleSignin().signOut();
-        } catch (e) {}
-      }
+      await signOutProviders();
       await api.post('/auth/logout');
     } catch (error) {
       console.error('Logout error', error);
     }
-    await AsyncStorage.removeItem('livewave-access-token');
-    await AsyncStorage.removeItem('livewave-refresh-token');
-    setUser(null);
-    setDemoLoggedIn(false);
-    socketService.disconnect();
+    await endSession();
   };
 
   const deleteAccount = async () => {
+    await api.delete('/auth/account');
+    // The account is gone from here on, so a provider error must not look like a failed deletion.
     try {
-      await api.delete('/auth/account');
-      if (Platform.OS === 'web') {
-        await auth.signOut();
-      } else {
-        await nativeSignOut();
-        try {
-          await getGoogleSignin().signOut();
-        } catch (e) {}
-      }
+      await signOutProviders();
     } catch (error) {
-      console.error('Failed to delete account', error);
-      throw error;
+      console.error('Sign out after account deletion failed', error);
     }
-    await AsyncStorage.removeItem('livewave-access-token');
-    await AsyncStorage.removeItem('livewave-refresh-token');
-    setUser(null);
-    setDemoLoggedIn(false);
-    socketService.disconnect();
+    await endSession();
   };
 
   const refreshProfile = async (): Promise<User | null> => {
     try {
       const res = await api.get('/users/me');
+      // Signing out while this was loading must not bring the account back.
+      if (!(await AsyncStorage.getItem('livewave-access-token'))) return null;
       setUser(res.data);
       if (res.data) {
         useStreamStore.getState().setBalances({
