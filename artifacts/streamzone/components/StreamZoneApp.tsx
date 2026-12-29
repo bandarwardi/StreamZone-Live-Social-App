@@ -13,7 +13,10 @@ import {
   View,
   Alert,
   ActivityIndicator,
+  AppState,
   Keyboard,
+  RefreshControl,
+  Linking,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -21,29 +24,26 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
 import { api } from '@/services/api';
 import Reanimated, { useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useStreamStore } from '@/store/useStreamStore';
 import colors, { ThemeColors } from '@/constants/colors';
-import {
-  avatarImages,
-  chatMessages,
-  coinPackages,
-  conversations,
-  feedPosts,
-  gifts,
-  historyItems,
-  liveRooms,
-  partyRooms,
-} from '@/mock-data';
+import { BRAND } from '@/constants/brand';
+import { MessagesScreen, ChatScreen } from './DirectMessages';
+import VoiceRoomScreen from './voice/VoiceRoomScreen';
 import {
   createBroadcast,
   getMyActiveBroadcast,
+  getMyActiveVoiceRoom,
   getBroadcastById,
+  getPkStatus,
   endBroadcast,
   sendHeartbeat,
   getLiveBroadcasts,
+  getLiveVoiceRooms,
   getActiveGifts,
+  getActivePkLiveBroadcasts,
   getStoreItems,
   rechargeCoins,
   convertDiamonds,
@@ -52,11 +52,22 @@ import {
   unequipStoreItem,
   getLevels,
   getMyProgress,
+  getMyTransactions,
+  getEconomySettings,
+  TransactionRecord,
+  CoinPackageItem,
 } from '@/services/api';
+import { StartRoomBottomSheet } from './StartRoomBottomSheet';
 import { socketService } from '@/services/socketService';
 import { useAuth } from '@/store/authStore';
 import AgoraVideoView, { AgoraVideoViewRef } from './AgoraVideoView';
-export { AgoraVideoView };
+import { PKBattleOverlay } from './PKBattleOverlay';
+import { PKInviteSheet } from './PKInviteSheet';
+import { PKInviteDialog } from './PKInviteDialog';
+import { LeaderboardScreen } from './Leaderboard/LeaderboardScreen';
+import { NotificationsScreen } from './NotificationsScreen';
+import { getUnreadNotificationsCount, getBanners, AppBanner } from '@/services/api';
+export { AgoraVideoView, LeaderboardScreen, NotificationsScreen };
 export type { AgoraVideoViewRef };
 type IconName = keyof typeof Ionicons.glyphMap;
 type Screen =
@@ -67,6 +78,7 @@ type Screen =
   | 'profile'
   | 'wallet'
   | 'income'
+  | 'history'
   | 'store'
   | 'free'
   | 'ranking'
@@ -76,16 +88,13 @@ type Screen =
   | 'voice'
   | 'auth'
   | 'setup'
-  | 'chat';
+  | 'chat'
+  | 'notifications';
 
 type RoomMode = 'room' | 'pk' | 'multi' | 'voice';
 
 declare var require: any;
 declare var process: any;
-
-const banner = require('../assets/images/discover-banner.jpg');
-const streamParty = require('../assets/images/stream-party.jpg');
-const streamHost = require('../assets/images/stream-host.jpg');
 
 export const icons3d = {
   mall: require('../assets/images/icons/3d_mall_bag_1787991119223.jpg'),
@@ -104,10 +113,52 @@ export function Icon({ name, size = 20, color, style }: { name: IconName; size?:
   return <Ionicons name={name} size={size} color={color} style={style} />;
 }
 
-export function Avatar({ uri, size = 42, ring = false, style }: { uri: string; size?: number; ring?: boolean; style?: object }) {
+export function Avatar({
+  uri,
+  size = 42,
+  ring = false,
+  style,
+}: {
+  uri?: string | null;
+  size?: number;
+  ring?: boolean;
+  style?: object;
+}) {
+  const hasValidUri =
+    typeof uri === 'string' &&
+    uri.trim().length > 0 &&
+    (uri.startsWith('http://') ||
+      uri.startsWith('https://') ||
+      uri.startsWith('file://') ||
+      uri.startsWith('data:')) &&
+    !uri.includes('pravatar.cc') &&
+    !uri.includes('unsplash.com/photo') &&
+    !uri.includes('via.placeholder.com');
+
   return (
-    <View style={[{ width: size, height: size, borderRadius: size / 2 }, ring && { borderWidth: 2, borderColor: '#f423a0', padding: 2 }, style]}>
-      <Image source={{ uri }} style={{ width: '100%', height: '100%', borderRadius: size / 2 }} />
+    <View
+      style={[
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: '#27203b',
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+        },
+        ring && { borderWidth: 2, borderColor: '#f423a0', padding: 2 },
+        style,
+      ]}
+    >
+      {hasValidUri ? (
+        <Image
+          source={{ uri: uri! }}
+          style={{ width: '100%', height: '100%', borderRadius: size / 2 }}
+        />
+      ) : (
+        <Ionicons name="person" size={Math.round(size * 0.52)} color="#9ca3af" />
+      )}
     </View>
   );
 }
@@ -175,9 +226,9 @@ export function Logo({ palette }: { palette: ThemeColors }) {
   return (
     <View style={styles.logoWrap}>
       <LinearGradient colors={[palette.pink, palette.purple]} style={styles.logo}>
-        <Text style={styles.logoText}>S</Text>
+        <Text style={styles.logoText}>{BRAND.initial}</Text>
       </LinearGradient>
-      <Text style={[styles.wordmark, { color: palette.foreground }]}>STREAMZONE</Text>
+      <Text style={[styles.wordmark, { color: palette.foreground }]}>{BRAND.wordmark}</Text>
     </View>
   );
 }
@@ -198,73 +249,169 @@ function SectionTitle({ title, action, onAction, palette }: { title: string; act
 
 import { usePathname } from 'expo-router';
 
-export function BottomNav({ activeTab, palette, onTab, onGoLive }: { activeTab?: string; palette: ThemeColors; onTab: (tab: 'home' | 'rooms' | 'messages' | 'profile') => void; onGoLive: () => void }) {
+export function BottomNav({ activeTab, palette, onTab, onGoLive }: { activeTab?: string; palette: ThemeColors; onTab: (tab: 'home' | 'rooms' | 'messages' | 'profile') => void; onGoLive?: () => void }) {
   const pathname = usePathname();
   const { user } = useAuth();
   const insets = useSafeAreaInsets();
+  const [startSheetVisible, setStartSheetVisible] = useState(false);
   
   // Determine active tab from pathname
-  let currentTab = 'home';
+  let currentTab = activeTab || 'home';
   if (pathname.includes('/rooms')) currentTab = 'rooms';
   else if (pathname.includes('/messages')) currentTab = 'messages';
   else if (pathname.includes('/profile')) currentTab = 'profile';
 
-  const items: { tab: 'home' | 'rooms' | 'messages' | 'profile'; label: string; icon: IconName }[] = [
-    { tab: 'home', label: 'Home', icon: 'home' },
-    { tab: 'rooms', label: 'Rooms', icon: 'grid' },
-    { tab: 'messages', label: 'Inbox', icon: 'chatbubbles' },
-    { tab: 'profile', label: 'Profile', icon: 'person' },
-  ];
-  const bottomPadding = Math.max(insets.bottom, 8);
+  const bottomPadding = Math.max(insets.bottom, 12);
   return (
-    <View style={[
-      styles.bottomNav, 
-      { 
-        backgroundColor: palette.panel, 
-        borderTopColor: palette.border,
-        paddingBottom: bottomPadding,
-        height: 60 + bottomPadding,
-      }
-    ]}>
-      {items.slice(0, 2).map((item) => (
-        <Pressable key={item.tab} onPress={() => onTab(item.tab)} style={styles.navItem}>
-          <Icon name={item.icon} size={23} color={currentTab === item.tab ? palette.primary : palette.mutedForeground} />
-          <Text style={[styles.navLabel, { color: currentTab === item.tab ? palette.primary : palette.mutedForeground }]}>{item.label}</Text>
+    <>
+      <View style={[
+        styles.bottomNav, 
+        { 
+          backgroundColor: palette.panel, 
+          borderTopColor: palette.border,
+          paddingBottom: bottomPadding,
+          height: 62 + bottomPadding,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }
+      ]}>
+        <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center' }}>
+          <Pressable testID="tab-home" onPress={() => onTab('home')} style={styles.navItem}>
+            <Icon name="home" size={23} color={currentTab === 'home' ? palette.primary : palette.mutedForeground} />
+            <Text style={[styles.navLabel, { color: currentTab === 'home' ? palette.primary : palette.mutedForeground }]}>Home</Text>
+          </Pressable>
+
+          <Pressable testID="tab-rooms" onPress={() => onTab('rooms')} style={styles.navItem}>
+            <Icon name="grid" size={23} color={currentTab === 'rooms' ? palette.primary : palette.mutedForeground} />
+            <Text style={[styles.navLabel, { color: currentTab === 'rooms' ? palette.primary : palette.mutedForeground }]}>Rooms</Text>
+          </Pressable>
+        </View>
+
+        <Pressable 
+          testID="button-go-live" 
+          onPress={() => setStartSheetVisible(true)} 
+          style={({ pressed }) => [styles.liveButton, { backgroundColor: palette.panelAlt, borderColor: palette.primary }, pressed && styles.pressed]}
+        >
+          <LinearGradient colors={[palette.pink, palette.purple]} style={styles.liveButtonInner}>
+            <Icon name="mic" size={25} color={palette.primaryForeground} />
+          </LinearGradient>
         </Pressable>
-      ))}
-      <Pressable testID="button-go-live" onPress={onGoLive} style={({ pressed }) => [styles.liveButton, { backgroundColor: palette.panelAlt, borderColor: palette.primary }, pressed && styles.pressed]}>
-        <LinearGradient colors={[palette.pink, palette.purple]} style={styles.liveButtonInner}>
-          <Icon name="mic" size={25} color={palette.primaryForeground} />
-        </LinearGradient>
-      </Pressable>
-      {items.slice(2).map((item) => (
-        <Pressable key={item.tab} onPress={() => onTab(item.tab)} style={styles.navItem}>
-          {item.tab === 'profile' ? (
-            <Avatar uri={user?.avatarUrl || avatarImages[0]} size={23} ring={currentTab === item.tab} />
-          ) : (
-            <Icon name={item.icon} size={23} color={currentTab === item.tab ? palette.primary : palette.mutedForeground} />
-          )}
-          <Text style={[styles.navLabel, { color: currentTab === item.tab ? palette.primary : palette.mutedForeground }]}>{item.label}</Text>
-        </Pressable>
-      ))}
-    </View>
+
+        <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center' }}>
+          <Pressable testID="tab-messages" onPress={() => onTab('messages')} style={styles.navItem}>
+            <Icon name="chatbubbles" size={23} color={currentTab === 'messages' ? palette.primary : palette.mutedForeground} />
+            <Text style={[styles.navLabel, { color: currentTab === 'messages' ? palette.primary : palette.mutedForeground }]}>Inbox</Text>
+          </Pressable>
+
+          <Pressable testID="tab-profile" onPress={() => onTab('profile')} style={styles.navItem}>
+            <Avatar uri={user?.avatarUrl} size={23} ring={currentTab === 'profile'} />
+            <Text style={[styles.navLabel, { color: currentTab === 'profile' ? palette.primary : palette.mutedForeground }]}>Profile</Text>
+          </Pressable>
+        </View>
+      </View>
+      <StartRoomBottomSheet
+        visible={startSheetVisible}
+        onClose={() => setStartSheetVisible(false)}
+        palette={palette}
+      />
+    </>
   );
 }
 
-export function HomeScreen({ palette, onNavigate, onOpenRoom }: { palette: ThemeColors; onNavigate: (screen: Screen) => void; onOpenRoom: (mode: RoomMode, broadcastId?: string, channelName?: string) => void }) {
+export function HomeScreen({
+  palette,
+  onNavigate,
+  onOpenRoom,
+  unreadNotifications = 0,
+}: {
+  palette: ThemeColors;
+  onNavigate: (screen: Screen) => void;
+  onOpenRoom: (mode: RoomMode, broadcastId?: string, channelName?: string) => void;
+  unreadNotifications?: number;
+}) {
   const { user } = useAuth();
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
   const [filter, setFilter] = useState('Explore');
   const [query, setQuery] = useState('');
   const [activeBroadcasts, setActiveBroadcasts] = useState<any[]>([]);
+  const [activeVoiceRooms, setActiveVoiceRooms] = useState<any[]>([]);
+  const [activePkBroadcasts, setActivePkBroadcasts] = useState<any[]>([]);
+  const [myActiveVoiceRoom, setMyActiveVoiceRoom] = useState<any>(null);
+  const [banners, setBanners] = useState<AppBanner[]>([]);
+  const [currentSlide, setCurrentSlide] = useState(0);
+  const bannerScrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const router = useRouter();
 
-  useEffect(() => {
-    getLiveBroadcasts().then((data: any) => {
-      if (data) setActiveBroadcasts(data);
-    }).catch(console.error);
+  const fetchRooms = React.useCallback(async () => {
+    try {
+      const [broadcasts, voiceRooms, myVoice, pkData, bannersData] = await Promise.allSettled([
+        getLiveBroadcasts(),
+        getLiveVoiceRooms(),
+        getMyActiveVoiceRoom(),
+        getActivePkLiveBroadcasts(),
+        getBanners(),
+      ]);
+
+      if (broadcasts.status === 'fulfilled' && broadcasts.value) {
+        setActiveBroadcasts(broadcasts.value);
+      }
+      if (voiceRooms.status === 'fulfilled' && (voiceRooms.value as any)?.data) {
+        setActiveVoiceRooms((voiceRooms.value as any).data);
+      }
+      if (pkData.status === 'fulfilled' && Array.isArray(pkData.value)) {
+        const battles = new Map<string, any>();
+        for (const broadcast of pkData.value) {
+          const pk = broadcast.pk;
+          if (!pk || pk.status !== 'active' || !pk.opponentBroadcastId) continue;
+          const opponentId = String(pk.opponentBroadcastId?._id || pk.opponentBroadcastId);
+          const key = pk.battleId ? String(pk.battleId) : [String(broadcast._id), opponentId].sort().join(':');
+          if (!battles.has(key) || pk.pkRole === 'hostA') battles.set(key, broadcast);
+        }
+        setActivePkBroadcasts([...battles.values()]);
+      }
+      if (myVoice.status === 'fulfilled' && myVoice.value) {
+        setMyActiveVoiceRoom(myVoice.value);
+      } else {
+        setMyActiveVoiceRoom(null);
+      }
+      if (bannersData.status === 'fulfilled' && Array.isArray(bannersData.value)) {
+        setBanners(bannersData.value);
+      }
+    } catch (e) {
+      console.error(e);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchRooms();
+    const interval = setInterval(fetchRooms, 15000);
+    return () => clearInterval(interval);
+  }, [fetchRooms]);
+
+  useEffect(() => {
+    if (banners.length <= 1) return;
+    const timer = setInterval(() => {
+      setCurrentSlide((prev) => {
+        const next = (prev + 1) % banners.length;
+        bannerScrollRef.current?.scrollTo({
+          x: next * (width - 32),
+          animated: true,
+        });
+        return next;
+      });
+    }, 4500);
+    return () => clearInterval(timer);
+  }, [banners.length, width]);
+
+  const onRefresh = async () => {
+    setIsRefreshing(true);
+    await fetchRooms();
+    setIsRefreshing(false);
+  };
 
   useEffect(() => {
     const delayDebounceFn = setTimeout(() => {
@@ -284,12 +431,61 @@ export function HomeScreen({ palette, onNavigate, onOpenRoom }: { palette: Theme
   const chips = ['Explore', 'Live rooms', 'Party', 'PK battle'];
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 90 + insets.bottom }}>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingBottom: 90 + insets.bottom }}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={onRefresh}
+            tintColor={palette.primary}
+            colors={[palette.primary]}
+          />
+        }
+      >
         <View style={[styles.homeTop, { paddingTop: insets.top + 8 }]}>
           <Logo palette={palette} />
           <View style={styles.topActions}>
-            <Pressable onPress={() => onNavigate('ranking')} style={[styles.roundAction, { backgroundColor: palette.secondary }]}>
+            <Pressable
+              onPress={() => onNavigate('ranking')}
+              style={[
+                styles.roundAction,
+                {
+                  backgroundColor: 'rgba(251, 191, 36, 0.15)',
+                  borderWidth: 1,
+                  borderColor: 'rgba(251, 191, 36, 0.35)',
+                },
+              ]}
+              accessibilityLabel="Leaderboards"
+            >
               <Icon name="trophy" size={20} color={palette.gold} />
+            </Pressable>
+            <Pressable
+              onPress={() => onNavigate('notifications')}
+              style={[styles.roundAction, { backgroundColor: palette.secondary, position: 'relative' }]}
+              accessibilityLabel="Notifications"
+            >
+              <Icon name="notifications-outline" size={20} color={palette.foreground} />
+              {unreadNotifications > 0 && (
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: 2,
+                    right: 2,
+                    backgroundColor: '#EF4444',
+                    borderRadius: 8,
+                    minWidth: 16,
+                    height: 16,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    paddingHorizontal: 3,
+                  }}
+                >
+                  <Text style={{ color: '#FFFFFF', fontSize: 9, fontWeight: '800' }}>
+                    {unreadNotifications > 9 ? '9+' : unreadNotifications}
+                  </Text>
+                </View>
+              )}
             </Pressable>
           </View>
         </View>
@@ -298,7 +494,196 @@ export function HomeScreen({ palette, onNavigate, onOpenRoom }: { palette: Theme
           <TextInput testID="input-search" value={query} onChangeText={setQuery} placeholder="Search people, rooms..." placeholderTextColor={palette.mutedForeground} style={[styles.searchInput, { color: palette.foreground }]} />
           {query.length > 0 ? <Pressable onPress={() => setQuery('')}><Icon name="close-circle" size={18} color={palette.mutedForeground} /></Pressable> : null}
         </View>
-        <Image source={banner} style={styles.banner} resizeMode="cover" />
+
+        {/* Active Voice Room Resumption Banner */}
+        {myActiveVoiceRoom && (
+          <Pressable
+            onPress={() =>
+              router.push({
+                pathname: '/voice-room/[id]',
+                params: { id: myActiveVoiceRoom._id },
+              })
+            }
+            style={{
+              marginHorizontal: 16,
+              marginBottom: 12,
+              backgroundColor: '#1E1235',
+              borderRadius: 16,
+              borderWidth: 1.5,
+              borderColor: '#10B981',
+              padding: 12,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 12,
+            }}
+          >
+            <View
+              style={{
+                width: 10,
+                height: 10,
+                borderRadius: 5,
+                backgroundColor: '#10B981',
+              }}
+            />
+            <View style={{ flex: 1 }}>
+              <Text
+                style={{
+                  color: '#10B981',
+                  fontSize: 11,
+                  fontWeight: '800',
+                  letterSpacing: 0.5,
+                  marginBottom: 2,
+                }}
+              >
+                🔴 LIVE NOW • TAP TO RETURN
+              </Text>
+              <Text
+                style={{ color: '#fff', fontSize: 14, fontWeight: '700' }}
+                numberOfLines={1}
+              >
+                {myActiveVoiceRoom.title}
+              </Text>
+              <Text
+                style={{ color: 'rgba(255,255,255,0.6)', fontSize: 11.5 }}
+              >
+                Your voice party room is still active
+              </Text>
+            </View>
+            <Icon name="chevron-forward" size={20} color="#10B981" />
+          </Pressable>
+        )}
+
+        {/* Dynamic Banners Slider */}
+        {banners.length > 0 ? (
+          <View style={{ marginTop: 14 }}>
+            <ScrollView
+              ref={bannerScrollRef}
+              horizontal
+              pagingEnabled
+              showsHorizontalScrollIndicator={false}
+              onMomentumScrollEnd={(e) => {
+                const offsetX = e.nativeEvent.contentOffset.x;
+                const slideWidth = width - 32;
+                const index = Math.round(offsetX / Math.max(1, slideWidth));
+                setCurrentSlide(index);
+              }}
+              contentContainerStyle={{ paddingHorizontal: 16 }}
+            >
+              {banners.map((banner, index) => (
+                <Pressable
+                  key={banner._id || index}
+                  onPress={() => {
+                    if (banner.linkUrl) {
+                      if (banner.linkUrl.startsWith('http://') || banner.linkUrl.startsWith('https://')) {
+                        Linking.openURL(banner.linkUrl).catch(() => {});
+                      } else if (banner.linkUrl === 'room' || banner.linkUrl === 'go-live') {
+                        onOpenRoom('room');
+                      } else {
+                        onNavigate(banner.linkUrl as any);
+                      }
+                    }
+                  }}
+                  style={{
+                    width: width - 32,
+                    height: 145,
+                    borderRadius: 20,
+                    overflow: 'hidden',
+                    position: 'relative',
+                    backgroundColor: '#1f1338',
+                    borderWidth: 1,
+                    borderColor: 'rgba(255, 255, 255, 0.12)',
+                  }}
+                >
+                  <Image
+                    source={{ uri: banner.imageUrl }}
+                    style={{ width: '100%', height: '100%' }}
+                    resizeMode="cover"
+                  />
+                  <LinearGradient
+                    colors={['transparent', 'rgba(15, 7, 28, 0.88)']}
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      padding: 14,
+                    }}
+                  >
+                    {banner.title ? (
+                      <Text
+                        style={{
+                          color: '#fff',
+                          fontSize: 15,
+                          fontWeight: '800',
+                          textShadowColor: 'rgba(0,0,0,0.6)',
+                          textShadowOffset: { width: 0, height: 1 },
+                          textShadowRadius: 3,
+                        }}
+                        numberOfLines={1}
+                      >
+                        {banner.title}
+                      </Text>
+                    ) : null}
+                  </LinearGradient>
+                </Pressable>
+              ))}
+            </ScrollView>
+
+            {/* Slider Dots Indicator */}
+            {banners.length > 1 && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginTop: 8,
+                }}
+              >
+                {banners.map((_, i) => (
+                  <View
+                    key={i}
+                    style={{
+                      width: currentSlide === i ? 18 : 6,
+                      height: 6,
+                      borderRadius: 3,
+                      backgroundColor: currentSlide === i ? palette.primary : 'rgba(255, 255, 255, 0.25)',
+                    }}
+                  />
+                ))}
+              </View>
+            )}
+          </View>
+        ) : (
+          <LinearGradient
+            colors={['#4c1d95', '#be185d', '#e11d48']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.bannerCard}
+          >
+            <View style={{ flex: 1 }}>
+              <View style={styles.bannerBadge}>
+                <Text style={styles.bannerBadgeText}>✨ LIVE SOCIAL HUB</Text>
+              </View>
+              <Text style={styles.bannerTitle}>Stream, Connect & Earn</Text>
+              <Text style={styles.bannerDesc}>
+                Join live voice parties, challenge creators in PK battles, and support your favorite hosts!
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => onOpenRoom('room')}
+              style={({ pressed }) => [styles.bannerBtn, pressed && styles.pressed]}
+            >
+              <LinearGradient
+                colors={['#ec4899', '#8b5cf6']}
+                style={styles.bannerBtnInner}
+              >
+                <Icon name="videocam" size={15} color="#fff" />
+                <Text style={styles.bannerBtnText}>Go Live</Text>
+              </LinearGradient>
+            </Pressable>
+          </LinearGradient>
+        )}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipScroll}>
           {chips.map((chip) => (
             <Pressable key={chip} onPress={() => setFilter(chip)} style={[styles.chip, { backgroundColor: filter === chip ? palette.primary : palette.secondary }]}>
@@ -311,7 +696,7 @@ export function HomeScreen({ palette, onNavigate, onOpenRoom }: { palette: Theme
             <SectionTitle title="People" action="View all" onAction={() => {}} palette={palette} />
             {searchResults.filter((u) => u._id !== user?._id).map((u) => (
               <Pressable key={u._id} onPress={() => router.push(`/user-profile/${u._id}`)} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: palette.border }}>
-                <Avatar uri={u.avatarUrl || 'https://via.placeholder.com/150'} size={48} ring />
+                <Avatar uri={u.avatarUrl} size={48} ring />
                 <View style={{ marginLeft: 12, flex: 1 }}>
                   <Text style={{ color: palette.foreground, fontSize: 16, fontWeight: 'bold' }}>{u.displayName}</Text>
                   <Text style={{ color: palette.mutedText, fontSize: 14 }}>@{u.username}</Text>
@@ -324,21 +709,242 @@ export function HomeScreen({ palette, onNavigate, onOpenRoom }: { palette: Theme
 
         {filter === 'Party' ? (
           <View style={{ paddingHorizontal: 16 }}>
-            <SectionTitle title="Party rooms" action="See all" onAction={() => onOpenRoom('voice')} palette={palette} />
-            {partyRooms.map((room, index) => <PartyRoomCard key={room.id} room={room} index={index} palette={palette} onPress={() => onOpenRoom('voice')} />)}
+            {/* Create Voice Room Banner Button */}
+            <Pressable
+              onPress={() => router.push('/create-voice-room')}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                backgroundColor: '#2A174E',
+                borderRadius: 16,
+                padding: 14,
+                marginBottom: 16,
+                borderWidth: 1,
+                borderColor: '#EC4899',
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <View style={{ width: 42, height: 42, borderRadius: 21, backgroundColor: '#EC4899', justifyContent: 'center', alignItems: 'center' }}>
+                  <Icon name="mic" size={22} color="#fff" />
+                </View>
+                <View>
+                  <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>Start Voice Room Now</Text>
+                  <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 12 }}>Multi-seat, live gifts & audio chat</Text>
+                </View>
+              </View>
+              <Icon name="chevron-forward" size={20} color="#EC4899" />
+            </Pressable>
+
+            <SectionTitle title="Party Rooms" action="Create" onAction={() => router.push('/create-voice-room')} palette={palette} />
+
+            {/* Active Live Voice Rooms from Backend */}
+            {activeVoiceRooms.length > 0 ? (
+              activeVoiceRooms.map((vRoom, index) => {
+                const colorsForCard = ['#3278ee', '#d92e9f', '#e97a1a', '#a81cdc'];
+                const occupiedCount = vRoom.seats ? vRoom.seats.filter((s: any) => !!s.userId).length : 1;
+                const fallbackAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(vRoom.title || 'Party')}&background=EC4899&color=fff&size=200`;
+                const hostAvatar = vRoom.host?.avatarUrl || `https://ui-avatars.com/api/?name=${encodeURIComponent(vRoom.host?.displayName || 'Host')}&background=8B5CF6&color=fff&size=100`;
+                return (
+                  <Pressable
+                    key={vRoom._id}
+                    onPress={() => router.push({ pathname: '/voice-room/[id]', params: { id: vRoom._id } })}
+                    style={({ pressed }) => [
+                      styles.partyCard,
+                      { backgroundColor: colorsForCard[index % colorsForCard.length] },
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Image
+                      source={{ uri: vRoom.coverUrl || hostAvatar || fallbackAvatar }}
+                      style={styles.partyImage}
+                    />
+                    <View style={styles.partyCopy}>
+                      <Text style={styles.partyName}>{vRoom.title}</Text>
+                      <Text style={styles.partyDescription}>
+                        {vRoom.host?.displayName || 'Host'} • {occupiedCount}/{vRoom.maxSeats || 8} seats occupied
+                      </Text>
+                      <View style={styles.partyPeople}>
+                        <Avatar uri={hostAvatar} size={19} />
+                        <Text style={styles.partyViewers}>
+                          <Icon name="volume-high" size={12} color="#ffffff" /> {vRoom.viewerCount || 0}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={styles.roomType}>
+                      <Icon name="mic" size={11} color="#ffffff" />
+                      <Text style={styles.roomTypeText}>{vRoom.category || 'ChitChat'}</Text>
+                    </View>
+                  </Pressable>
+                );
+              })
+            ) : (
+              <View
+                style={{
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingVertical: 44,
+                  paddingHorizontal: 24,
+                  backgroundColor: 'rgba(255,255,255,0.03)',
+                  borderRadius: 20,
+                  borderWidth: 1,
+                  borderColor: 'rgba(255,255,255,0.06)',
+                  marginTop: 10,
+                }}
+              >
+                <View
+                  style={{
+                    width: 64,
+                    height: 64,
+                    borderRadius: 32,
+                    backgroundColor: 'rgba(236,72,153,0.15)',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                    marginBottom: 14,
+                  }}
+                >
+                  <Icon name="mic" size={32} color="#EC4899" />
+                </View>
+                <Text
+                  style={{
+                    color: palette.foreground,
+                    fontSize: 17,
+                    fontWeight: '700',
+                    marginBottom: 6,
+                  }}
+                >
+                  No Active Party Rooms
+                </Text>
+                <Text
+                  style={{
+                    color: palette.mutedText,
+                    fontSize: 13,
+                    textAlign: 'center',
+                    lineHeight: 18,
+                    marginBottom: 18,
+                  }}
+                >
+                  Be the first to start a multi-seat audio lounge and hang out with friends!
+                </Text>
+                <Pressable
+                  onPress={() => router.push('/create-voice-room')}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    backgroundColor: '#EC4899',
+                    paddingHorizontal: 20,
+                    paddingVertical: 12,
+                    borderRadius: 22,
+                  }}
+                >
+                  <Icon name="add-circle" size={18} color="#fff" />
+                  <Text style={{ color: '#fff', fontSize: 14, fontWeight: '700' }}>
+                    Create Voice Room
+                  </Text>
+                </Pressable>
+              </View>
+            )}
           </View>
         ) : filter === 'PK battle' ? (
           <View style={{ paddingHorizontal: 16 }}>
-            <SectionTitle title="Live battles" action="Join a battle" onAction={() => onOpenRoom('pk')} palette={palette} />
-            <Pressable onPress={() => onOpenRoom('pk')} style={[styles.battlePreview, { backgroundColor: palette.panelAlt }]}>
-              <View style={styles.battleAvatars}><Avatar uri={liveRooms[1].image} size={72} ring /><Text style={[styles.vsText, { color: palette.primary }]}>VS</Text><Avatar uri={liveRooms[3].image} size={72} ring /></View>
-              <View style={{ flex: 1 }}><Text style={[styles.cardTitle, { color: palette.foreground }]}>Tonight’s creator battle</Text><Text style={[styles.cardMeta, { color: palette.mutedText }]}>Starts in 02:04:36  •  8.2K watching</Text></View>
-              <Icon name="chevron-forward" size={20} color={palette.primary} />
-            </Pressable>
+            <SectionTitle title="Live battles" action="History" onAction={() => router.push('/pk-history')} palette={palette} />
+            {activePkBroadcasts.length > 0 ? (
+              activePkBroadcasts.map((battle) => {
+                const hostA = battle.broadcaster || {};
+                const hostB = battle.pk?.opponentUserId || {};
+                const scoreA = battle.pk?.scores?.hostA || 0;
+                const scoreB = battle.pk?.scores?.hostB || 0;
+
+                return (
+                  <View
+                    key={battle._id}
+                    style={[styles.battlePreview, { backgroundColor: palette.panelAlt, marginBottom: 12 }]}
+                  >
+                    <View style={styles.battleAvatars}>
+                      <Pressable accessibilityRole="button" accessibilityLabel="Open first broadcast" onPress={() => onOpenRoom('room', battle._id, battle.channelName)}>
+                        <Avatar uri={hostA.avatarUrl} size={64} ring />
+                      </Pressable>
+                      <View style={{ alignItems: 'center', marginHorizontal: 8 }}>
+                        <Text style={[styles.vsText, { color: '#f43f5e', fontSize: 16, fontWeight: '900' }]}>VS</Text>
+                        <Text style={{ color: '#fbbf24', fontSize: 10, fontWeight: '800' }}>
+                          {scoreA} : {scoreB}
+                        </Text>
+                      </View>
+                      <Pressable accessibilityRole="button" accessibilityLabel="Open second broadcast" disabled={!battle.pk?.opponentBroadcastId?._id}
+                        onPress={() => onOpenRoom('room', battle.pk.opponentBroadcastId._id, battle.pk.opponentBroadcastId.channelName)}>
+                        <Avatar uri={hostB.avatarUrl} size={64} ring />
+                      </Pressable>
+                    </View>
+                    <View style={{ flex: 1, marginLeft: 12 }}>
+                      <Text style={[styles.cardTitle, { color: palette.foreground }]} numberOfLines={1}>
+                        {hostA.displayName || 'Host A'} vs {hostB.displayName || 'Host B'}
+                      </Text>
+                      <Text style={[styles.cardMeta, { color: palette.mutedText }]} numberOfLines={1}>
+                        PK • {battle.viewerCount || 0} watching
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>
+                        <Pressable onPress={() => onOpenRoom('room', battle._id, battle.channelName)}><Text style={{ color: palette.primary, fontWeight: '700' }}>Open A</Text></Pressable>
+                        {!!battle.pk?.opponentBroadcastId?._id && <Pressable onPress={() => onOpenRoom('room', battle.pk.opponentBroadcastId._id, battle.pk.opponentBroadcastId.channelName)}><Text style={{ color: palette.primary, fontWeight: '700' }}>Open B</Text></Pressable>}
+                      </View>
+                    </View>
+                    <Icon name="chevron-forward" size={20} color={palette.primary} />
+                  </View>
+                );
+              })
+            ) : (
+              <View
+                style={{
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingVertical: 44,
+                  paddingHorizontal: 24,
+                  backgroundColor: 'rgba(255,255,255,0.03)',
+                  borderRadius: 20,
+                  borderWidth: 1,
+                  borderColor: 'rgba(255,255,255,0.06)',
+                  marginTop: 10,
+                }}
+              >
+                <View
+                  style={{
+                    width: 64,
+                    height: 64,
+                    borderRadius: 32,
+                    backgroundColor: 'rgba(244,63,94,0.15)',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                    marginBottom: 14,
+                  }}
+                >
+                  <Icon name="flame" size={32} color="#f43f5e" />
+                </View>
+                <Text
+                  style={{
+                    color: palette.foreground,
+                    fontSize: 17,
+                    fontWeight: '700',
+                    marginBottom: 6,
+                  }}
+                >
+                  No Active PK Battles
+                </Text>
+                <Text
+                  style={{
+                    color: palette.mutedText,
+                    fontSize: 13,
+                    textAlign: 'center',
+                    lineHeight: 18,
+                  }}
+                >
+                  When broadcasters start PK challenges, they will appear here live.
+                </Text>
+              </View>
+            )}
           </View>
         ) : (
           <View style={{ paddingHorizontal: 16 }}>
-            <SectionTitle title={filter === 'Live rooms' ? 'Live now' : 'Trending creators'} action="View all" onAction={() => onNavigate('feed')} palette={palette} />
+            <SectionTitle title={filter === 'Live rooms' ? 'Live now' : 'Trending creators'} palette={palette} />
             <View style={styles.grid}>
               {filteredRooms.slice(0, 6).map((room, index) => <LiveCard key={room._id} room={room} index={index} palette={palette} onPress={() => onOpenRoom('room', room._id, room.channelName)} />)}
               {filteredRooms.length === 0 && <Text style={{ color: palette.mutedText, textAlign: 'center', marginTop: 40, width: '100%' }}>No live broadcasts right now.</Text>}
@@ -351,66 +957,57 @@ export function HomeScreen({ palette, onNavigate, onOpenRoom }: { palette: Theme
 }
 
 function LiveCard({ room, index, palette, onPress }: { room: any; index: number; palette: ThemeColors; onPress: () => void }) {
-  const source = room.image ? { uri: room.image } : index % 2 === 0 ? streamParty : streamHost;
+  const gradientPresets = [
+    ['#2e1065', '#831843'],
+    ['#1e1b4b', '#4c0519'],
+    ['#3b0764', '#701a75'],
+    ['#172554', '#581c87'],
+  ];
+  const cardGradient = gradientPresets[index % gradientPresets.length];
+  const hostName = room.broadcaster?.displayName || room.broadcaster?.username || 'Creator';
+
   return (
     <Pressable onPress={onPress} style={styles.liveCard}>
-      <ImageBackground source={source} style={styles.liveCardImage} imageStyle={{ borderRadius: 16 }}>
-        <LinearGradient colors={['transparent', 'rgba(16,3,24,0.85)']} style={StyleSheet.absoluteFillObject} />
-        <View style={styles.liveBadge}><Text style={styles.liveBadgeText}>LIVE</Text></View>
-        <View style={styles.viewerBadge}><Icon name="person" size={11} color="#fff" /><Text style={styles.viewerText}>{Math.floor(Math.random() * 100) + 1}</Text></View>
-        <View style={styles.liveCardBottom}>
-          <Text style={styles.liveName} numberOfLines={1}>{room.title || 'Live Broadcast'}</Text>
-          <View style={styles.liveMeta}><Text style={styles.liveHandle} numberOfLines={1}>{room.broadcaster?.displayName || 'Host'}</Text></View>
-        </View>
-      </ImageBackground>
-    </Pressable>
-  );
-}
-
-function PartyRoomCard({ room, index, palette, onPress }: { room: typeof partyRooms[number]; index: number; palette: ThemeColors; onPress: () => void }) {
-  const colorsForCard = ['#3278ee', '#d92e9f', '#e97a1a', '#a81cdc'];
-  return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.partyCard, { backgroundColor: colorsForCard[index % colorsForCard.length] }, pressed && styles.pressed]}>
-      <Image source={{ uri: room.image }} style={styles.partyImage} />
-      <View style={styles.partyCopy}><Text style={styles.partyName}>{room.name}</Text><Text style={styles.partyDescription}>Welcome to our room · come say hello and join the conversation.</Text><View style={styles.partyPeople}><Avatar uri={avatarImages[index]} size={19} /><Avatar uri={avatarImages[index + 2]} size={19} style={{ marginLeft: -7 }} /><Text style={styles.partyViewers}><Icon name="volume-high" size={12} color="#ffffff" /> {room.viewers}</Text></View></View>
-      <View style={styles.roomType}><Icon name={room.isPrivate ? 'lock-closed' : 'globe-outline'} size={11} color="#ffffff" /><Text style={styles.roomTypeText}>{room.category}</Text></View>
-    </Pressable>
-  );
-}
-
-export function FeedScreen({ palette, onBack, onOpenRoom }: { palette: ThemeColors; onBack: () => void; onOpenRoom: (mode: RoomMode) => void }) {
-  const { user } = useAuth();
-  const togglePostLike = useStreamStore((state) => state.togglePostLike);
-  const likedPosts = useStreamStore((state) => state.likedPosts);
-  const [tab, setTab] = useState<'Feeds' | 'Video'>('Feeds');
-  return (
-    <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 112 }}>
-        <View style={styles.feedHeader}><View style={styles.feedTabs}>{(['Feeds', 'Video'] as const).map((item) => <Pressable key={item} onPress={() => setTab(item)}><Text style={[styles.feedTab, { color: tab === item ? palette.primary : palette.mutedForeground }]}>{item}</Text>{tab === item ? <View style={[styles.feedUnderline, { backgroundColor: palette.primary }]} /> : null}</Pressable>)}</View></View>
-        {tab === 'Video' ? <VideoPreview palette={palette} onOpenRoom={onOpenRoom} /> : feedPosts.map((post) => (
-          <View key={post.id} style={styles.post}>
-            <View style={styles.postAuthor}><Avatar uri={post.image} size={40} ring /><View style={{ flex: 1 }}><Text style={[styles.postName, { color: palette.foreground }]}>{post.name}</Text><Text style={[styles.postCountry, { color: palette.mutedText }]}><Icon name="location" size={12} color={palette.primary} /> {post.country}</Text></View><PillButton label={useStreamStore.getState().following.includes(post.id) ? 'Following' : 'Follow'} icon="person-add" onPress={() => useStreamStore.getState().toggleFollowing(post.id)} palette={palette} small /><Icon name="ellipsis-vertical" size={20} color={palette.foreground} /></View>
-            <Image source={{ uri: post.image }} style={styles.postImage} />
-            <View style={styles.postActions}><Pressable onPress={() => togglePostLike(post.id)} style={styles.actionItem}><Icon name={likedPosts.includes(post.id) ? 'heart' : 'heart-outline'} size={22} color={likedPosts.includes(post.id) ? palette.primary : palette.foreground} /><Text style={[styles.actionCount, { color: palette.mutedText }]}>{post.likes}</Text></Pressable><View style={styles.actionItem}><Icon name="chatbubble-ellipses-outline" size={20} color={palette.foreground} /><Text style={[styles.actionCount, { color: palette.mutedText }]}>{post.comments}</Text></View><Icon name="paper-plane-outline" size={20} color={palette.foreground} /></View>
-            <Text style={[styles.caption, { color: palette.mutedText }]}>{post.caption}</Text>
+      {room.image ? (
+        <ImageBackground source={{ uri: room.image }} style={styles.liveCardImage} imageStyle={{ borderRadius: 18 }}>
+          <LinearGradient colors={['transparent', 'rgba(16,3,24,0.85)']} style={StyleSheet.absoluteFill} />
+          <View style={styles.liveBadge}><Text style={styles.liveBadgeText}>LIVE</Text></View>
+          <View style={styles.viewerBadge}><Icon name="person" size={11} color="#fff" /><Text style={styles.viewerText}>{room.viewerCount ?? 0}</Text></View>
+          <View style={styles.liveCardBottom}>
+            <Text style={styles.liveName} numberOfLines={1}>{room.title || 'Live Stream'}</Text>
+            <View style={styles.liveMeta}>
+              <Avatar uri={room.broadcaster?.avatarUrl} size={16} />
+              <Text style={styles.liveHandle} numberOfLines={1}>{hostName}</Text>
+            </View>
           </View>
-        ))}
-      </ScrollView>
-    </View>
-  );
-}
-
-function VideoPreview({ palette, onOpenRoom }: { palette: ThemeColors; onOpenRoom: (mode: RoomMode) => void }) {
-  return (
-    <Pressable onPress={() => onOpenRoom('room')} style={styles.videoPreview}>
-      <ImageBackground source={streamParty} style={styles.videoImage} imageStyle={styles.videoImageRadius}>
-        <LinearGradient colors={['rgba(29,7,48,0.2)', 'rgba(29,7,48,0.9)']} style={StyleSheet.absoluteFillObject} />
-        <View style={styles.videoSideActions}><Icon name="heart" size={29} color="#fff" /><Text style={styles.videoSideText}>100k</Text><Icon name="chatbubble-ellipses" size={27} color="#fff" /><Text style={styles.videoSideText}>120</Text><Icon name="share-social" size={27} color="#fff" /></View>
-        <View style={styles.videoCaption}><Text style={styles.videoName}>Malaika khan</Text><Text style={styles.videoHandle}>@malaika_khan</Text><Text style={styles.videoQuestion}>What’s Happen Today?</Text></View>
-      </ImageBackground>
+        </ImageBackground>
+      ) : (
+        <LinearGradient colors={cardGradient as any} style={[styles.liveCardImage, { borderRadius: 18, padding: 12, justifyContent: 'space-between' }]}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <View style={styles.liveBadge}><Text style={styles.liveBadgeText}>LIVE</Text></View>
+            <View style={styles.viewerBadge}><Icon name="person" size={11} color="#fff" /><Text style={styles.viewerText}>{room.viewerCount ?? 0}</Text></View>
+          </View>
+          <View style={{ alignItems: 'center', justifyContent: 'center', marginVertical: 8 }}>
+            <Avatar uri={room.broadcaster?.avatarUrl} size={54} ring />
+            <Text style={{ color: '#fff', fontSize: 13, fontWeight: '700', marginTop: 8 }} numberOfLines={1}>
+              {hostName}
+            </Text>
+          </View>
+          <View style={styles.liveCardBottomStatic}>
+            <Text style={styles.liveName} numberOfLines={1}>{room.title || 'Live Stream'}</Text>
+            <Text style={[styles.liveHandle, { marginTop: 2 }]} numberOfLines={1}>
+              Tap to join room
+            </Text>
+          </View>
+        </LinearGradient>
+      )}
     </Pressable>
   );
 }
+
+
+
+
 
 export function ProfileScreen({ palette, onNavigate, onTheme }: { palette: ThemeColors; onNavigate: (screen: Screen) => void; onTheme: () => void }) {
   const insets = useSafeAreaInsets();
@@ -436,20 +1033,61 @@ export function ProfileScreen({ palette, onNavigate, onTheme }: { palette: Theme
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 90 + insets.bottom }}>
-        <View style={[styles.profileTop, { paddingTop: insets.top + 8 }]}><Pressable onPress={() => onNavigate('home')} style={styles.iconButton}><Icon name="chevron-back" size={25} color={palette.foreground} /></Pressable><Text style={[styles.headerTitle, { color: palette.foreground }]}>My Profile</Text></View>
+      {/* Fixed Header: Outside ScrollView so content never scrolls into system status bar */}
+      <View style={[styles.profileTop, { paddingTop: Math.max(insets.top, 14), backgroundColor: palette.background }]}>
+        <View style={{ width: 36 }}>
+          <Pressable onPress={() => onNavigate('home')} style={styles.iconButton}>
+            <Icon name="chevron-back" size={24} color={palette.foreground} />
+          </Pressable>
+        </View>
+        <Text style={[styles.headerTitle, { color: palette.foreground, fontSize: 18, fontWeight: '800' }]}>My Profile</Text>
+        <Pressable onPress={() => onNavigate('setup')} style={[styles.iconButton, { alignItems: 'flex-end' }]}>
+          <Icon name="settings-outline" size={22} color={palette.foreground} />
+        </Pressable>
+      </View>
+
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 100 + insets.bottom }}>
+        {/* Cover Photo Banner */}
+        <View style={styles.profileCoverWrap}>
+          {user?.coverUrl ? (
+            <Image
+              source={{ uri: user.coverUrl }}
+              style={styles.profileCoverImage}
+              resizeMode="cover"
+            />
+          ) : (
+            <LinearGradient
+              colors={['#4a154b', '#1e1035', '#0f0c1d']}
+              style={styles.profileCoverImage}
+            />
+          )}
+          {/* Subtle top shade */}
+          <LinearGradient
+            colors={['rgba(15, 12, 29, 0.45)', 'transparent']}
+            style={styles.profileCoverTopGradient}
+          />
+          {/* Smooth bottom gradient fading into profile background */}
+          <LinearGradient
+            colors={['transparent', 'rgba(15, 12, 29, 0.7)', palette.background]}
+            style={styles.profileCoverBottomGradient}
+          />
+        </View>
+
         <View style={styles.profileIdentity}>
-          {/* Avatar with active frame ring */}
+          {/* Avatar with active frame ring & ambient glow overlapping cover banner */}
           <View style={{ position: 'relative' }}>
-            <Avatar uri={user?.avatarUrl || avatarImages[0]} size={98} ring={!!activeFrame} />
+            <View style={styles.avatarGlow} />
+            <View style={[styles.avatarFrameWrap, { borderColor: palette.background }]}>
+              <Avatar uri={user?.avatarUrl} size={86} ring={!!activeFrame} />
+            </View>
             {activeFrame ? (
               <View style={{ position: 'absolute', bottom: -4, right: -4, backgroundColor: palette.gold, borderRadius: 12, paddingHorizontal: 4, paddingVertical: 2 }}>
                 <Icon name="layers" size={12} color="#000" />
               </View>
             ) : null}
           </View>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.profileName, { color: palette.foreground }]}>{user?.displayName || user?.username || 'User'}</Text>
+          <View style={{ flex: 1, marginLeft: 6 }}>
+            <Text style={[styles.profileName, { color: palette.foreground }]} numberOfLines={1}>{user?.displayName || user?.username || 'User'}</Text>
             <Text style={[styles.profileId, { color: palette.mutedText }]}>@{user?.username || 'user'}  <Icon name="copy-outline" size={13} color={palette.mutedText} /></Text>
             <View style={styles.levelRow}>
               <Text style={[styles.levelPill, { backgroundColor: palette.primary }]}>{genderSymbol} {age}</Text>
@@ -464,67 +1102,268 @@ export function ProfileScreen({ palette, onNavigate, onTheme }: { palette: Theme
                 <Icon name="chevron-forward" size={10} color="rgba(255,255,255,0.7)" />
               </Pressable>
             </View>
+            {/* Bio / Status Row */}
+            <Text style={styles.profileBio} numberOfLines={1}>
+              {(user as any)?.bio || '✨ Living my best moments on StreamZone!'}
+            </Text>
           </View>
-          <PillButton label="Edit Self" icon="person" onPress={() => onNavigate('setup')} palette={palette} small />
+          <Pressable
+            onPress={() => onNavigate('setup')}
+            style={({ pressed }) => [styles.editProfileBtn, pressed && styles.pressed]}
+          >
+            <Icon name="pencil" size={12} color="#fff" />
+            <Text style={styles.editProfileBtnText}>Edit</Text>
+          </Pressable>
         </View>
-        <View style={[styles.stats, { backgroundColor: palette.card, borderColor: palette.border }]}>{[['0', 'Following'], ['0', 'Fans'], ['0', 'Blocked User']].map(([value, label]) => <View key={label} style={styles.stat}><Text style={[styles.statValue, { color: palette.foreground }]}>{value}</Text><Text style={[styles.statLabel, { color: palette.mutedText }]}>{label}</Text></View>)}</View>
-        <Pressable onPress={() => onNavigate('wallet')} style={[styles.diamondCard, { paddingVertical: 14 }]}>
-          <LinearGradient colors={[palette.purple, palette.pink]} style={StyleSheet.absoluteFillObject} />
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%', paddingHorizontal: 4 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View style={styles.diamondIcon}><Icon name="wallet" size={26} color={palette.gold} /></View>
-              <View>
-                <Text style={styles.diamondLabel}>Coins</Text>
-                <Text style={styles.diamondAmount}>{coinsDisplay}</Text>
+
+        {/* Stats row with bold numbers and interactive touch */}
+        <View style={[styles.stats, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          {[
+            ['0', 'Following'],
+            ['0', 'Fans'],
+            ['0', 'Blocked Users'],
+          ].map(([value, label], idx) => (
+            <Pressable
+              key={label}
+              onPress={() => onNavigate('setup')}
+              style={({ pressed }) => [
+                styles.stat,
+                idx === 2 && { borderRightWidth: 0 },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.statValue, { color: palette.foreground }]}>{value}</Text>
+              <Text style={[styles.statLabel, { color: palette.mutedText }]}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        {/* VIP Dark Glassmorphism Wallet Card */}
+        <View style={styles.vipWalletCard}>
+          <LinearGradient
+            colors={['#251b44', '#15102c']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
+          {/* Continuous Golden Horizon Glow Line across top */}
+          <LinearGradient
+            colors={['transparent', 'rgba(251, 191, 36, 0.45)', 'rgba(251, 191, 36, 0.85)', 'rgba(251, 191, 36, 0.45)', 'transparent']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={{ height: 1.5, width: '100%' }}
+          />
+
+          {/* Card Header Row */}
+          <View style={styles.vipCardHeader}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+              <View style={styles.vipCardHeaderIcon}>
+                <Icon name="wallet" size={14} color="#ffd54f" />
               </View>
+              <Text style={[styles.vipCardTitle, { color: palette.foreground }]}>My Assets & Wallet</Text>
             </View>
-            <View style={{ width: 1, height: 36, backgroundColor: 'rgba(255,255,255,0.2)' }} />
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View style={[styles.diamondIcon, { backgroundColor: 'rgba(92,213,247,0.25)' }]}><Icon name="diamond" size={26} color="#58d5f7" /></View>
-              <View>
-                <Text style={styles.diamondLabel}>Diamonds</Text>
-                <Text style={[styles.diamondAmount, { color: '#58d5f7' }]}>{diamondsDisplay}</Text>
-              </View>
-            </View>
-            <View style={styles.walletButton}>
-              <Text style={styles.walletButtonText}>Wallet</Text>
-              <Icon name="chevron-forward" size={14} color={palette.primary} />
-            </View>
+            <Pressable
+              onPress={() => onNavigate('wallet')}
+              style={({ pressed }) => [styles.vipDetailsBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.vipDetailsBtnText}>Details</Text>
+              <Icon name="chevron-forward" size={12} color="rgba(255,255,255,0.7)" />
+            </Pressable>
           </View>
-        </Pressable>
-        <FeatureSection title="Host & VIP Privilege" palette={palette} items={[['My Agency', icons3d.crown, 'multi'], ['Host Center', icons3d.badge, 'setup'], ['CP List', icons3d.heart, 'room'], ['Become VIP', icons3d.crown, 'store']]} onNavigate={onNavigate} />
-        <FeatureSection title="My Features" palette={palette} items={[['My Wallet', icons3d.wallet, 'wallet'], ['Chat Price', icons3d.chat, 'messages'], ['Daily Tasks', icons3d.tasks, 'feed'], ['Store', icons3d.mall, 'store'], ['Top Givers', icons3d.trophy, 'ranking'], ['Settings', icons3d.settings, 'setup']]} onNavigate={onNavigate} />
+
+          <View style={styles.vipCardDivider} />
+
+          {/* Card Assets Columns */}
+          <View style={styles.vipCardBody}>
+            {/* Coins Section */}
+            <Pressable
+              onPress={() => onNavigate('wallet')}
+              style={({ pressed }) => [styles.vipAssetCol, pressed && styles.pressed]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <View style={styles.vipCoinBadge}>
+                  <LinearGradient
+                    colors={['#ffd54f', '#f59e0b']}
+                    style={styles.vipBadgeGradient}
+                  >
+                    <Icon name="cash" size={18} color="#451a03" />
+                  </LinearGradient>
+                </View>
+                <View>
+                  <Text style={styles.vipAssetLabel}>Coins</Text>
+                  <Text style={styles.vipCoinValue}>{coinsDisplay}</Text>
+                </View>
+              </View>
+
+              <Pressable
+                onPress={() => onNavigate('wallet')}
+                style={({ pressed }) => [styles.vipTopUpBtn, pressed && styles.pressed]}
+              >
+                <LinearGradient
+                  colors={['#f59e0b', '#d97706']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.vipTopUpGradient}
+                >
+                  <Icon name="add" size={13} color="#fff" />
+                  <Text style={styles.vipTopUpText}>Top-up</Text>
+                </LinearGradient>
+              </Pressable>
+            </Pressable>
+
+            {/* Vertical Separator */}
+            <View style={styles.vipVerticalDivider} />
+
+            {/* Diamonds Section */}
+            <Pressable
+              onPress={() => onNavigate('income')}
+              style={({ pressed }) => [styles.vipAssetCol, pressed && styles.pressed]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <View style={styles.vipDiamondBadge}>
+                  <LinearGradient
+                    colors={['#38bdf8', '#0284c7']}
+                    style={styles.vipBadgeGradient}
+                  >
+                    <Icon name="diamond" size={18} color="#fff" />
+                  </LinearGradient>
+                </View>
+                <View>
+                  <Text style={styles.vipAssetLabel}>Diamonds</Text>
+                  <Text style={styles.vipDiamondValue}>{diamondsDisplay}</Text>
+                </View>
+              </View>
+
+              <Pressable
+                onPress={() => onNavigate('income')}
+                style={({ pressed }) => [styles.vipExchangeBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.vipExchangeText}>Exchange</Text>
+                <Icon name="swap-horizontal" size={12} color="#38bdf8" />
+              </Pressable>
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Host & VIP Privilege with radiant jewel-glow icons */}
+        <FeatureSection
+          title="Host & VIP Privilege"
+          palette={palette}
+          items={[
+            { label: 'My Agency', icon: 'people', screen: 'multi', color: '#c084fc', bgColor: 'rgba(168, 85, 247, 0.22)' },
+            { label: 'Host Center', icon: 'videocam', screen: 'setup', color: '#38bdf8', bgColor: 'rgba(56, 189, 248, 0.22)' },
+            { label: 'CP List', icon: 'heart', screen: 'room', color: '#fb7185', bgColor: 'rgba(244, 63, 94, 0.22)' },
+            { label: 'Become VIP', icon: 'sparkles', screen: 'store', color: '#fde047', bgColor: 'rgba(251, 191, 36, 0.22)' },
+          ]}
+          onNavigate={onNavigate}
+        />
+
+        {/* My Features with radiant jewel-glow icons */}
+        <FeatureSection
+          title="My Features"
+          palette={palette}
+          items={[
+            { label: 'My Wallet', icon: 'wallet', screen: 'wallet', color: '#34d399', bgColor: 'rgba(52, 211, 153, 0.22)' },
+            { label: 'Chat Price', icon: 'chatbubbles', screen: 'messages', color: '#d8b4fe', bgColor: 'rgba(216, 180, 254, 0.22)' },
+            { label: 'Daily Tasks', icon: 'calendar', screen: 'free', color: '#fb923c', bgColor: 'rgba(251, 146, 60, 0.22)' },
+            { label: 'Store', icon: 'bag-handle', screen: 'store', color: '#22d3ee', bgColor: 'rgba(34, 211, 238, 0.22)' },
+            { label: 'Top Givers', icon: 'trophy', screen: 'ranking', color: '#facc15', bgColor: 'rgba(250, 204, 21, 0.22)' },
+            { label: 'Settings', icon: 'settings-sharp', screen: 'setup', color: '#cbd5e1', bgColor: 'rgba(203, 213, 225, 0.20)' },
+          ]}
+          onNavigate={onNavigate}
+        />
+
         <Pressable onPress={handleSignOut} style={[styles.signOut, { borderColor: palette.border }]}><Icon name="log-out-outline" size={18} color={palette.primary} /><Text style={[styles.signOutText, { color: palette.primary }]}>Sign Out</Text></Pressable>
       </ScrollView>
     </View>
   );
 }
 
-function FeatureSection({ title, items, palette, onNavigate }: { title: string; items: [string, any, Screen][]; palette: ThemeColors; onNavigate: (screen: Screen) => void }) {
-  return (
-    <View style={[styles.featureSection, { backgroundColor: palette.card, borderColor: palette.border }]}><Text style={[styles.featureTitle, { color: palette.foreground }]}>{title}</Text><View style={styles.featureGrid}>{items.map(([label, iconSource, screen]) => <Pressable key={label} onPress={() => onNavigate(screen)} style={styles.featureItem}>
-      {typeof iconSource === 'string' ? <View style={[styles.featureIcon, { backgroundColor: palette.secondary, borderColor: palette.border }]}><Icon name={iconSource as IconName} size={23} color={palette.primary} /></View> : <Image source={iconSource} style={{ width: 44, height: 44, marginBottom: 6, borderRadius: 12 }} />}
-      <Text style={[styles.featureLabel, { color: palette.mutedText }]}>{label}</Text></Pressable>)}</View></View>
-  );
+interface FeatureItemConfig {
+  label: string;
+  icon: IconName;
+  screen: Screen;
+  color: string;
+  bgColor: string;
 }
 
-export function MessagesScreen({ palette, onOpenChat }: { palette: ThemeColors; onOpenChat: (id: string) => void }) {
-  const readConversationIds = useStreamStore((state) => state.readConversationIds);
+function FeatureSection({
+  title,
+  items,
+  palette,
+  onNavigate,
+}: {
+  title: string;
+  items: FeatureItemConfig[];
+  palette: ThemeColors;
+  onNavigate: (screen: Screen) => void;
+}) {
   return (
-    <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 112 }}>
-        <View style={styles.messageHeader}><Text style={[styles.pageTitle, { color: palette.primary }]}>Messages</Text><View style={styles.topActions}><Pressable style={[styles.roundAction, { backgroundColor: palette.secondary }]}><Icon name="trash" size={18} color={palette.primary} /></Pressable></View></View>
-        {conversations.map((conversation) => <Pressable key={conversation.id} onPress={() => onOpenChat(conversation.id)} style={({ pressed }) => [styles.conversation, { backgroundColor: palette.card }, pressed && styles.pressed]}><Avatar uri={conversation.image} size={48} ring /><View style={{ flex: 1 }}><Text style={[styles.conversationName, { color: palette.foreground }]}>{conversation.name} <Text style={{ color: palette.gold }}>{conversation.country === 'IN' ? '●' : '✦'}</Text></Text><Text style={[styles.conversationMessage, { color: palette.mutedText }]} numberOfLines={1}>{conversation.message}</Text></View><View style={styles.conversationRight}>{conversation.unread && !readConversationIds.includes(conversation.id) ? <View style={[styles.unread, { backgroundColor: palette.primary }]}><Text style={styles.unreadText}>{conversation.unread}</Text></View> : null}<Text style={[styles.conversationTime, { color: palette.mutedText }]}>{conversation.time}</Text></View></Pressable>)}
-      </ScrollView>
+    <View style={[styles.featureSection, { backgroundColor: palette.card, borderColor: palette.border }]}>
+      <Text style={[styles.featureTitle, { color: palette.foreground }]}>{title}</Text>
+      <View style={styles.featureGrid}>
+        {items.map((item) => (
+          <Pressable
+            key={item.label}
+            onPress={() => onNavigate(item.screen)}
+            style={({ pressed }) => [styles.featureItem, pressed && styles.pressed]}
+          >
+            <View
+              style={[
+                styles.featureIconContainer,
+                {
+                  backgroundColor: item.bgColor,
+                  borderColor: `${item.color}55`,
+                  shadowColor: item.color,
+                },
+              ]}
+            >
+              <Icon name={item.icon} size={24} color={item.color} />
+            </View>
+            <Text style={[styles.featureLabel, { color: 'rgba(255, 255, 255, 0.9)' }]} numberOfLines={1}>
+              {item.label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
     </View>
   );
 }
+
+
 
 export function WalletScreen({ palette, onBack, onNavigate }: { palette: ThemeColors; onBack: () => void; onNavigate: (screen: Screen) => void }) {
   const coins = useStreamStore((state: any) => state.coins);
   const diamonds = useStreamStore((state: any) => state.diamonds);
   const setBalances = useStreamStore((state: any) => state.setBalances);
   const [loading, setLoading] = useState(false);
+  const [recentTransactions, setRecentTransactions] = useState<TransactionRecord[]>([]);
+  const [packages, setPackages] = useState<CoinPackageItem[]>([]);
+  const [txLoading, setTxLoading] = useState(false);
+
+  const loadData = async () => {
+    try {
+      setTxLoading(true);
+      const [txs, eco] = await Promise.allSettled([
+        getMyTransactions(),
+        getEconomySettings(),
+      ]);
+      if (txs.status === 'fulfilled' && txs.value) {
+        setRecentTransactions(txs.value.slice(0, 5));
+      }
+      if (eco.status === 'fulfilled' && eco.value?.coinPackages?.length) {
+        setPackages(eco.value.coinPackages);
+      }
+    } catch (err) {
+      console.warn('Wallet initial fetch error', err);
+    } finally {
+      setTxLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
 
   const handleRecharge = (amount: number, priceStr: string) => {
     Alert.alert(
@@ -541,6 +1380,7 @@ export function WalletScreen({ palette, onBack, onNavigate }: { palette: ThemeCo
               if (res && res.success) {
                 setBalances({ coins: res.coins, diamonds: res.diamonds });
                 Alert.alert('Recharge Successful', `Added ${amount.toLocaleString()} coins to your balance!`);
+                loadData();
               }
             } catch (err: any) {
               console.error('Recharge failed', err);
@@ -556,100 +1396,236 @@ export function WalletScreen({ palette, onBack, onNavigate }: { palette: ThemeCo
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <Header title="My Wallet" palette={palette} onBack={onBack} right={<PillButton label="History" icon="receipt" onPress={() => {}} palette={palette} small />} />
+      <Header
+        title="My Wallet"
+        palette={palette}
+        onBack={onBack}
+        right={
+          <Pressable style={styles.walletHeaderHistoryBtn} onPress={() => onNavigate('history')}>
+            <Icon name="receipt-outline" size={14} color="rgba(255,255,255,0.9)" />
+            <Text style={styles.walletHeaderHistoryText}>History</Text>
+          </Pressable>
+        }
+      />
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 16, paddingBottom: 112 }}>
-        <LinearGradient colors={[palette.purple, palette.pink]} style={[styles.balanceCard, { paddingVertical: 18 }]}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <View style={styles.balanceGem}><Icon name="wallet" size={32} color={palette.gold} /></View>
-              <View>
-                <Text style={styles.balanceLabel}>Gold Coins</Text>
-                <Text style={styles.balanceValue}>{coins.toLocaleString()}</Text>
+        <View style={styles.vipWalletBannerCard}>
+          <LinearGradient
+            colors={['#251b44', '#15102c']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <LinearGradient
+            colors={['transparent', 'rgba(251, 191, 36, 0.45)', 'rgba(251, 191, 36, 0.85)', 'rgba(251, 191, 36, 0.45)', 'transparent']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={{ height: 1.5, width: '100%' }}
+          />
+
+          <View style={styles.walletBalanceRow}>
+            <View style={styles.walletBalanceCol}>
+              <View style={styles.vipCoinBadge}>
+                <LinearGradient colors={['#ffd54f', '#f59e0b']} style={styles.vipBadgeGradient}>
+                  <Icon name="cash" size={20} color="#451a03" />
+                </LinearGradient>
+              </View>
+              <View style={{ marginLeft: 10 }}>
+                <Text style={styles.walletColLabel}>Gold Coins</Text>
+                <Text style={styles.walletCoinValue}>{coins.toLocaleString()}</Text>
               </View>
             </View>
-            <View style={{ width: 1, height: 40, backgroundColor: 'rgba(255,255,255,0.25)' }} />
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <View style={[styles.balanceGem, { backgroundColor: 'rgba(92,213,247,0.25)' }]}><Icon name="diamond" size={32} color="#58d5f7" /></View>
-              <View>
-                <Text style={styles.balanceLabel}>Diamonds</Text>
-                <Text style={[styles.balanceValue, { color: '#58d5f7' }]}>{diamonds.toLocaleString()}</Text>
+
+            <View style={styles.walletVerticalDivider} />
+
+            <View style={styles.walletBalanceCol}>
+              <View style={styles.vipDiamondBadge}>
+                <LinearGradient colors={['#38bdf8', '#0284c7']} style={styles.vipBadgeGradient}>
+                  <Icon name="diamond" size={20} color="#fff" />
+                </LinearGradient>
+              </View>
+              <View style={{ marginLeft: 10 }}>
+                <Text style={styles.walletColLabel}>Diamonds</Text>
+                <Text style={styles.walletDiamondValue}>{diamonds.toLocaleString()}</Text>
               </View>
             </View>
           </View>
-        </LinearGradient>
-
-        <View style={styles.walletActions}>
-          <PillButton label={loading ? 'Processing...' : 'Quick Recharge'} icon="diamond" onPress={() => handleRecharge(500, '$5.00')} palette={palette} />
-          <PillButton label="My Income" icon="trending-up" onPress={() => onNavigate('income')} palette={palette} filled={false} />
         </View>
 
-        <LinearGradient colors={['#552a3f', '#ee6e16']} style={styles.planCard}>
-          <View style={styles.bestPlan}><Text style={styles.bestPlanText}>BEST VALUE</Text></View>
-          <Icon name="diamond" size={38} color={palette.gold} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.planEyebrow}>Mega Recharge Pack</Text>
-            <Text style={styles.planValue}>+ 5,000 Coins</Text>
-          </View>
-          <View style={styles.planPrice}><Text style={styles.planPriceText}>$ 49.99</Text></View>
-          <Pressable onPress={() => handleRecharge(5000, '$49.99')} style={styles.planFooter}>
-            <Text style={styles.planFooterText}>Purchase Recharge Plan</Text>
-            <Icon name="chevron-forward" size={18} color="#fff" />
+        <View style={styles.walletQuickActionsRow}>
+          <Pressable
+            onPress={() => handleRecharge(500, '$5.00')}
+            disabled={loading}
+            style={({ pressed }) => [styles.walletTopUpQuickBtn, pressed && styles.pressed]}
+          >
+            <LinearGradient
+              colors={['#ffd54f', '#f59e0b']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.walletTopUpQuickGrad}
+            >
+              <Icon name="flash" size={16} color="#451a03" />
+              <Text style={styles.walletTopUpQuickText}>{loading ? 'Processing...' : 'Quick Recharge'}</Text>
+            </LinearGradient>
           </Pressable>
-        </LinearGradient>
 
-        <SectionTitle title="Recharge Packages" palette={palette} />
-        <View style={styles.coinGrid}>
-          {coinPackages.map((item) => {
-            const coinNum = Number(item.coins.replace(/,/g, ''));
+          <Pressable
+            onPress={() => onNavigate('income')}
+            style={({ pressed }) => [styles.walletIncomeQuickBtn, pressed && styles.pressed]}
+          >
+            <Icon name="trending-up" size={16} color="#38bdf8" />
+            <Text style={styles.walletIncomeQuickText}>My Income</Text>
+            <Icon name="chevron-forward" size={13} color="rgba(56, 189, 248, 0.7)" />
+          </Pressable>
+        </View>
+
+        <View style={styles.sectionHeaderRow}>
+          <Text style={[styles.sectionHeaderTitle, { color: palette.foreground }]}>Recharge Packages</Text>
+        </View>
+
+        <View style={styles.coinPackagesGrid}>
+          {packages.map((item) => {
+            const coinNum = Number(String(item.coins).replace(/,/g, ''));
+            const isPopular = !!item.popular || !!item.badge;
+            const badgeLabel = item.badge || (item.popular ? 'POPULAR' : null);
             return (
               <Pressable
-                key={item.coins}
+                key={item.id || item.coins}
                 onPress={() => handleRecharge(coinNum, item.price)}
-                style={({ pressed }: { pressed: boolean }) => [
-                  styles.coinPackage,
-                  { backgroundColor: palette.card, borderColor: palette.border },
+                style={({ pressed }) => [
+                  styles.coinPackageCard,
+                  isPopular && styles.coinPackageCardPopular,
                   pressed && styles.pressed,
                 ]}
               >
-                {item.popular ? (
-                  <View style={[styles.popularTag, { backgroundColor: palette.gold }]}>
-                    <Text style={styles.popularTagText}>POPULAR</Text>
+                {badgeLabel ? (
+                  <View style={styles.popularBadge}>
+                    <Text style={styles.popularBadgeText}>{badgeLabel.toUpperCase()}</Text>
                   </View>
                 ) : null}
-                <Icon name="diamond" size={28} color={palette.gold} />
-                <Text style={[styles.coinAmount, { color: palette.gold }]}>{item.coins}</Text>
-                <View style={[styles.coinPrice, { backgroundColor: palette.primary }]}>
-                  <Text style={styles.coinPriceText}>{item.price}</Text>
+
+                <View style={styles.packageGemWrap}>
+                  <LinearGradient
+                    colors={isPopular ? ['#fbbf24', '#f59e0b'] : ['#a855f7', '#7c3aed']}
+                    style={styles.packageGemGrad}
+                  >
+                    <Icon name="diamond" size={24} color={isPopular ? '#451a03' : '#fff'} />
+                  </LinearGradient>
+                </View>
+
+                <Text style={styles.packageCoinAmount}>{item.coins}</Text>
+                <Text style={styles.packageCoinSub}>Coins</Text>
+
+                <View style={[styles.packagePriceBtn, isPopular && styles.packagePriceBtnPopular]}>
+                  <Text style={[styles.packagePriceText, isPopular && styles.packagePriceTextPopular]}>
+                    {item.price}
+                  </Text>
                 </View>
               </Pressable>
             );
           })}
         </View>
 
-        <SectionTitle title="Recent activity" action="All" onAction={() => {}} palette={palette} />
-        {historyItems.map((item) => (
-          <View key={item.label} style={[styles.historyItem, { borderBottomColor: palette.border }]}>
-            <View style={[styles.historyIcon, { backgroundColor: palette.secondary }]}>
-              <Icon name={item.type === 'in' ? 'arrow-down' : 'arrow-up'} size={17} color={item.type === 'in' ? palette.success : palette.primary} />
+        <View style={styles.sectionHeaderRow}>
+          <Text style={[styles.sectionHeaderTitle, { color: palette.foreground }]}>Recent Activity</Text>
+          <Pressable onPress={() => onNavigate('history')} style={({ pressed }) => [styles.seeAllBtn, pressed && styles.pressed]}>
+            <Text style={styles.seeAllText}>See All</Text>
+            <Icon name="chevron-forward" size={13} color="#f42a98" />
+          </Pressable>
+        </View>
+        <View style={styles.recentActivityCard}>
+          {txLoading ? (
+            <View style={{ padding: 24, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={palette.primary} />
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.historyLabel, { color: palette.foreground }]}>{item.label}</Text>
-              <Text style={[styles.historyDetail, { color: palette.mutedText }]}>{item.detail}</Text>
-            </View>
-            <Text style={[styles.historyAmount, { color: item.type === 'in' ? palette.success : palette.primary }]}>{item.amount}</Text>
-          </View>
-        ))}
+          ) : recentTransactions.length === 0 ? (
+            <Pressable
+              onPress={() => onNavigate('history')}
+              style={{ padding: 24, alignItems: 'center', justifyContent: 'center' }}
+            >
+              <Icon name="receipt-outline" size={28} color="rgba(255,255,255,0.3)" />
+              <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, marginTop: 8, fontWeight: '600' }}>
+                No recent activity recorded
+              </Text>
+              <Text style={{ color: 'rgba(255,255,255,0.4)', fontSize: 11, marginTop: 4 }}>
+                Purchases, gifts and rewards will appear here
+              </Text>
+            </Pressable>
+          ) : (
+            recentTransactions.map((item, idx) => {
+              const isPositive = item.amount > 0;
+              return (
+                <View
+                  key={item._id || idx}
+                  style={[
+                    styles.recentActivityItem,
+                    idx === recentTransactions.length - 1 && { borderBottomWidth: 0 },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.recentActivityIcon,
+                      {
+                        backgroundColor: isPositive ? 'rgba(16, 185, 129, 0.15)' : 'rgba(244, 42, 152, 0.15)',
+                        borderColor: isPositive ? 'rgba(16, 185, 129, 0.3)' : 'rgba(244, 42, 152, 0.3)',
+                      },
+                    ]}
+                  >
+                    <Icon
+                      name={isPositive ? 'arrow-down' : 'arrow-up'}
+                      size={16}
+                      color={isPositive ? '#10b981' : '#f42a98'}
+                    />
+                  </View>
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={[styles.recentActivityLabel, { color: palette.foreground }]} numberOfLines={1}>
+                      {item.description || (isPositive ? 'Recharge' : 'Spend')}
+                    </Text>
+                    <Text style={styles.recentActivityDetail}>
+                      {new Date(item.createdAt).toLocaleDateString(undefined, {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[
+                      styles.recentActivityAmount,
+                      { color: isPositive ? '#10b981' : '#f42a98' },
+                    ]}
+                  >
+                    {isPositive ? `+ ${item.amount.toLocaleString()}` : `- ${Math.abs(item.amount).toLocaleString()}`}
+                  </Text>
+                </View>
+              );
+            })
+          )}
+        </View>
       </ScrollView>
     </View>
   );
 }
 
-export function IncomeScreen({ palette, onBack }: { palette: ThemeColors; onBack: () => void }) {
+export function IncomeScreen({ palette, onBack, onNavigate }: { palette: ThemeColors; onBack: () => void; onNavigate?: (screen: Screen) => void }) {
   const diamonds = useStreamStore((state) => state.diamonds);
-  const setBalances = useStreamStore((state) => state.setBalances);
+  const setBalances = useStreamStore((state: any) => state.setBalances);
   const [amount, setAmount] = useState('100');
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
+  const [exchangeRate, setExchangeRate] = useState(10);
+
+  useEffect(() => {
+    getEconomySettings().then((eco) => {
+      if (eco && eco.diamondExchangeRate) {
+        setExchangeRate(eco.diamondExchangeRate);
+      }
+    });
+  }, []);
+
+  const parsedAmount = parseInt(amount, 10);
+  const validAmount = !isNaN(parsedAmount) && parsedAmount > 0;
+  const convertedCoins = validAmount ? parsedAmount * exchangeRate : 0;
 
   const handleConvert = async () => {
     const num = parseInt(amount, 10);
@@ -667,7 +1643,7 @@ export function IncomeScreen({ palette, onBack }: { palette: ThemeColors; onBack
       const res = await convertDiamonds(num);
       if (res && res.success) {
         setBalances({ coins: res.coins, diamonds: res.diamonds });
-        setStatus(`Successfully converted ${num} diamonds to ${num * 10} coins!`);
+        setStatus(`Successfully converted ${num.toLocaleString()} diamonds to ${(num * exchangeRate).toLocaleString()} coins!`);
       }
     } catch (e: any) {
       setStatus(e.response?.data?.message || 'Conversion failed');
@@ -676,50 +1652,422 @@ export function IncomeScreen({ palette, onBack }: { palette: ThemeColors; onBack
     }
   };
 
+  const setPresetAmount = (preset: number) => {
+    setAmount(preset.toString());
+    setStatus('');
+  };
+
+  const handleMax = () => {
+    setAmount(diamonds.toString());
+    setStatus('');
+  };
+
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <Header title="My Income" palette={palette} onBack={onBack} right={<PillButton label="History" icon="receipt" onPress={() => {}} palette={palette} small />} />
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 112 }}>
-        <LinearGradient colors={[palette.purple, '#5b23b7']} style={styles.incomeCard}>
-          <View>
-            <Text style={styles.balanceLabel}>Available Diamonds (R-Coins) :</Text>
-            <Text style={styles.incomeValue}>{diamonds.toLocaleString()}</Text>
-            <View style={styles.conversion}>
-              <Text style={styles.conversionText}>10 Diamonds  =  100 Coins</Text>
+      <Header
+        title="My Income"
+        palette={palette}
+        onBack={onBack}
+        right={
+          <Pressable style={styles.walletHeaderHistoryBtn} onPress={() => onNavigate?.('history')}>
+            <Icon name="receipt-outline" size={14} color="rgba(255,255,255,0.9)" />
+            <Text style={styles.walletHeaderHistoryText}>History</Text>
+          </Pressable>
+        }
+      />
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 16, paddingBottom: 112 }}>
+        <View style={styles.incomeVipCard}>
+          <LinearGradient
+            colors={['#1d163a', '#100c24']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <LinearGradient
+            colors={['transparent', 'rgba(56, 189, 248, 0.45)', 'rgba(56, 189, 248, 0.9)', 'rgba(56, 189, 248, 0.45)', 'transparent']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={{ height: 1.5, width: '100%' }}
+          />
+
+          <View style={styles.incomeVipBody}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.incomeVipLabel}>Available Diamonds (Earnings)</Text>
+              <Text style={styles.incomeVipValue}>{diamonds.toLocaleString()}</Text>
+              <View style={styles.incomeExchangeRatePill}>
+                <Icon name="repeat" size={12} color="#38bdf8" />
+                <Text style={styles.incomeExchangeRateText}>
+                  1 <Text style={{ color: '#38bdf8' }}>Diamond</Text> = {exchangeRate} <Text style={{ color: '#fbbf24' }}>Coins</Text>
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.incomeGemEmblemWrap}>
+              <LinearGradient colors={['#38bdf8', '#0284c7']} style={styles.incomeGemEmblemGrad}>
+                <Icon name="diamond" size={32} color="#fff" />
+              </LinearGradient>
             </View>
           </View>
-          <View style={styles.rCoin}><Text style={styles.rCoinText}>R</Text></View>
-        </LinearGradient>
-        <Text style={[styles.formLabel, { color: palette.foreground }]}>Convert Diamonds to Coins :</Text>
-        <View style={[styles.withdrawInput, { borderColor: palette.border, backgroundColor: palette.card }]}>
-          <TextInput
-            value={amount}
-            onChangeText={setAmount}
-            keyboardType="number-pad"
-            placeholder="Enter diamonds to convert"
-            placeholderTextColor={palette.mutedForeground}
-            style={[styles.withdrawText, { color: palette.foreground }]}
-          />
-          <Text style={[styles.withdrawAmount, { color: palette.foreground }]}>{amount}</Text>
         </View>
-        <Text style={[styles.helperText, { color: palette.primary }]}>* You will receive {parseInt(amount || '0', 10) * 10} coins</Text>
-        <Pressable
-          onPress={handleConvert}
-          disabled={loading}
-          style={[styles.fullButton, { backgroundColor: palette.primary }]}
-        >
-          <Text style={styles.fullButtonText}>{loading ? 'Converting...' : 'Convert to Coins'}</Text>
-        </Pressable>
-        <Pressable onPress={() => setStatus('Cash out is available in the production wallet')} style={[styles.fullButton, { backgroundColor: palette.card }]}>
-          <Text style={[styles.fullButtonText, { color: palette.foreground }]}>Cash Out</Text>
-        </Pressable>
-        {status ? <Text style={[styles.statusText, { color: palette.success }]}>{status}</Text> : null}
-        <Text style={[styles.formLabel, { color: palette.foreground, marginTop: 28 }]}>What is R-Coin?</Text>
-        <Text style={[styles.explanation, { color: palette.mutedText }]}>
-          1. When you receive gifts on StreamZone as a host or in private chat, you earn diamonds.{'\n\n'}
-          2. You can convert diamonds directly to coins to gift others or use in the store.{'\n\n'}
-          3. Verified hosts can cash out diamonds to real currency.
-        </Text>
+
+        <View style={styles.convertStudioCard}>
+          <Text style={styles.studioTitle}>Convert Diamonds to Coins</Text>
+
+          <View style={styles.convertInputRow}>
+            <View style={styles.convertInputIconBadge}>
+              <Icon name="diamond" size={18} color="#38bdf8" />
+            </View>
+            <TextInput
+              value={amount}
+              onChangeText={(text) => {
+                setAmount(text);
+                setStatus('');
+              }}
+              keyboardType="number-pad"
+              placeholder="0"
+              placeholderTextColor="rgba(255,255,255,0.3)"
+              style={styles.convertInputField}
+            />
+            <Pressable onPress={handleMax} style={styles.convertMaxBtn}>
+              <Text style={styles.convertMaxBtnText}>MAX</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.convertChipsRow}>
+            {[100, 500, 1000, 2500].map((preset) => (
+              <Pressable
+                key={preset}
+                onPress={() => setPresetAmount(preset)}
+                style={[
+                  styles.convertChip,
+                  amount === preset.toString() && styles.convertChipActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.convertChipText,
+                    amount === preset.toString() && styles.convertChipTextActive,
+                  ]}
+                >
+                  {preset.toLocaleString()}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          <View style={styles.convertPreviewBar}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Icon name="arrow-forward-circle" size={15} color="#fbbf24" />
+              <Text style={styles.convertPreviewLabel}>You will receive:</Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              <Text style={styles.convertPreviewValue}>{convertedCoins.toLocaleString()}</Text>
+              <Text style={styles.convertPreviewCoinsUnit}>Coins</Text>
+            </View>
+          </View>
+
+          <Pressable
+            onPress={handleConvert}
+            disabled={loading}
+            style={({ pressed }) => [styles.convertActionBtn, pressed && styles.pressed]}
+          >
+            <LinearGradient
+              colors={['#a855f7', '#7c3aed']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.convertActionGrad}
+            >
+              {loading ? (
+                <ActivityIndicator size="small" color="#fff" />
+              ) : (
+                <>
+                  <Icon name="swap-horizontal" size={18} color="#fff" />
+                  <Text style={styles.convertActionText}>Convert to Coins</Text>
+                </>
+              )}
+            </LinearGradient>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setStatus('Cash out is available for verified hosts. Minimum balance: 5,000 Diamonds.')}
+            style={({ pressed }) => [styles.cashOutActionBtn, pressed && styles.pressed]}
+          >
+            <Icon name="cash-outline" size={18} color="#38bdf8" />
+            <Text style={styles.cashOutActionText}>Cash Out to Bank / PayPal</Text>
+          </Pressable>
+
+          {status ? (
+            <View style={styles.incomeStatusWrap}>
+              <Icon
+                name={status.includes('Successfully') ? 'checkmark-circle' : 'information-circle'}
+                size={16}
+                color={status.includes('Successfully') ? '#10b981' : '#f59e0b'}
+              />
+              <Text
+                style={[
+                  styles.incomeStatusText,
+                  { color: status.includes('Successfully') ? '#10b981' : '#f59e0b' },
+                ]}
+              >
+                {status}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+
+        <View style={styles.faqCard}>
+          <Text style={styles.faqTitle}>How do Diamonds & Income work?</Text>
+
+          <View style={styles.faqItem}>
+            <View style={[styles.faqIconBadge, { backgroundColor: 'rgba(244, 42, 152, 0.15)', borderColor: 'rgba(244, 42, 152, 0.3)' }]}>
+              <Icon name="gift" size={17} color="#f42a98" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.faqItemHeading}>Earn from Live Streams</Text>
+              <Text style={styles.faqItemDesc}>
+                When viewers send you gifts during your broadcast, their value is converted directly into diamonds in your income balance.
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.faqItem}>
+            <View style={[styles.faqIconBadge, { backgroundColor: 'rgba(251, 191, 36, 0.15)', borderColor: 'rgba(251, 191, 36, 0.3)' }]}>
+              <Icon name="swap-horizontal" size={17} color="#fbbf24" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.faqItemHeading}>Convert to Coins</Text>
+              <Text style={styles.faqItemDesc}>
+                Need coins to support your favorite creators? Convert your diamonds to coins instantly without fees.
+              </Text>
+            </View>
+          </View>
+
+          <View style={[styles.faqItem, { borderBottomWidth: 0, paddingBottom: 0 }]}>
+            <View style={[styles.faqIconBadge, { backgroundColor: 'rgba(56, 189, 248, 0.15)', borderColor: 'rgba(56, 189, 248, 0.3)' }]}>
+              <Icon name="card" size={17} color="#38bdf8" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.faqItemHeading}>Direct Cash Withdrawal</Text>
+              <Text style={styles.faqItemDesc}>
+                Verified hosts and creators can cash out their accumulated diamonds into real currency through PayPal or bank wire.
+              </Text>
+            </View>
+          </View>
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+export function HistoryScreen({ palette, onBack }: { palette: ThemeColors; onBack: () => void }) {
+  const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<'all' | 'in' | 'out'>('all');
+
+  const fetchTransactions = async () => {
+    setLoading(true);
+    try {
+      const data = await getMyTransactions();
+      setTransactions(data);
+    } catch (e) {
+      console.warn('Failed to load transaction history', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchTransactions();
+  }, []);
+
+  const filteredItems = useMemo(() => {
+    if (filter === 'in') {
+      return transactions.filter((t) => t.amount > 0);
+    }
+    if (filter === 'out') {
+      return transactions.filter((t) => t.amount < 0);
+    }
+    return transactions;
+  }, [transactions, filter]);
+
+  const totalIn = useMemo(() => {
+    return transactions.filter((t) => t.amount > 0).reduce((acc, curr) => acc + curr.amount, 0);
+  }, [transactions]);
+
+  const totalOut = useMemo(() => {
+    return transactions.filter((t) => t.amount < 0).reduce((acc, curr) => acc + Math.abs(curr.amount), 0);
+  }, [transactions]);
+
+  const formatDate = (dateStr: string) => {
+    try {
+      const d = new Date(dateStr);
+      if (isNaN(d.getTime())) return dateStr;
+      return d.toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return dateStr;
+    }
+  };
+
+  const getTypeMeta = (tx: TransactionRecord) => {
+    const isPositive = tx.amount > 0;
+    switch (tx.type) {
+      case 'deposit':
+        return { label: 'Recharge / Deposit', icon: 'card-outline' as IconName, color: '#10b981', bg: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.3)' };
+      case 'gift_sent':
+        return { label: 'Gift Sent', icon: 'gift-outline' as IconName, color: '#f42a98', bg: 'rgba(244, 42, 152, 0.15)', borderColor: 'rgba(244, 42, 152, 0.3)' };
+      case 'gift_received':
+        return { label: 'Gift Received', icon: 'sparkles-outline' as IconName, color: '#10b981', bg: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.3)' };
+      case 'store_purchase':
+        return { label: 'Store Purchase', icon: 'bag-handle-outline' as IconName, color: '#a855f7', bg: 'rgba(168, 85, 247, 0.15)', borderColor: 'rgba(168, 85, 247, 0.3)' };
+      case 'withdrawal':
+        return { label: 'Cashout / Withdrawal', icon: 'cash-outline' as IconName, color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.15)', borderColor: 'rgba(56, 189, 248, 0.3)' };
+      case 'admin_adjustment':
+        return { label: 'System Reward / Adjustment', icon: 'shield-checkmark-outline' as IconName, color: '#fbbf24', bg: 'rgba(251, 191, 36, 0.15)', borderColor: 'rgba(251, 191, 36, 0.3)' };
+      default:
+        return isPositive
+          ? { label: 'Inflow / Reward', icon: 'arrow-down-outline' as IconName, color: '#10b981', bg: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.3)' }
+          : { label: 'Expense / Outflow', icon: 'arrow-up-outline' as IconName, color: '#f42a98', bg: 'rgba(244, 42, 152, 0.15)', borderColor: 'rgba(244, 42, 152, 0.3)' };
+    }
+  };
+
+  return (
+    <View style={{ flex: 1, backgroundColor: palette.background }}>
+      <Header
+        title="Transaction History"
+        palette={palette}
+        onBack={onBack}
+        right={
+          <Pressable style={styles.historyRefreshBtn} onPress={fetchTransactions}>
+            <Icon name="reload" size={16} color="rgba(255,255,255,0.9)" />
+          </Pressable>
+        }
+      />
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 16, paddingBottom: 112 }}>
+        <View style={styles.historySummaryRow}>
+          <View style={styles.historyStatCard}>
+            <LinearGradient
+              colors={['#1e1438', '#140c26']}
+              style={StyleSheet.absoluteFill}
+            />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <View style={[styles.historyStatIconWrap, { backgroundColor: 'rgba(16, 185, 129, 0.15)' }]}>
+                <Icon name="arrow-down-circle" size={14} color="#10b981" />
+              </View>
+              <Text style={styles.historyStatLabel}>Total Inflow</Text>
+            </View>
+            <Text style={[styles.historyStatValue, { color: '#10b981' }]}>+{totalIn.toLocaleString()}</Text>
+            <Text style={styles.historyStatSub}>Coins acquired</Text>
+          </View>
+
+          <View style={styles.historyStatCard}>
+            <LinearGradient
+              colors={['#1e1438', '#140c26']}
+              style={StyleSheet.absoluteFill}
+            />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <View style={[styles.historyStatIconWrap, { backgroundColor: 'rgba(244, 42, 152, 0.15)' }]}>
+                <Icon name="arrow-up-circle" size={14} color="#f42a98" />
+              </View>
+              <Text style={styles.historyStatLabel}>Total Spent</Text>
+            </View>
+            <Text style={[styles.historyStatValue, { color: '#f42a98' }]}>-{totalOut.toLocaleString()}</Text>
+            <Text style={styles.historyStatSub}>Coins used</Text>
+          </View>
+        </View>
+
+        <View style={styles.historyFiltersRow}>
+          {(
+            [
+              { key: 'all', label: `All (${transactions.length})` },
+              { key: 'in', label: 'Inflow (+)' },
+              { key: 'out', label: 'Outflow (-)' },
+            ] as const
+          ).map((tab) => {
+            const active = filter === tab.key;
+            return (
+              <Pressable
+                key={tab.key}
+                onPress={() => setFilter(tab.key)}
+                style={[styles.historyFilterChip, active && styles.historyFilterChipActive]}
+              >
+                <Text style={[styles.historyFilterText, active && styles.historyFilterTextActive]}>
+                  {tab.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {loading ? (
+          <View style={{ paddingVertical: 50, alignItems: 'center' }}>
+            <ActivityIndicator size="large" color={palette.primary} />
+            <Text style={{ color: 'rgba(255,255,255,0.6)', marginTop: 12, fontSize: 13 }}>Loading transactions...</Text>
+          </View>
+        ) : filteredItems.length === 0 ? (
+          <View style={styles.historyEmptyWrap}>
+            <View style={styles.historyEmptyIconCircle}>
+              <Icon name="receipt-outline" size={38} color="rgba(255,255,255,0.35)" />
+            </View>
+            <Text style={styles.historyEmptyTitle}>No Transactions Found</Text>
+            <Text style={styles.historyEmptyDesc}>
+              {filter === 'all'
+                ? 'Your wallet activity will show up here once you recharge or send gifts.'
+                : filter === 'in'
+                ? 'No inflow or recharge transactions recorded yet.'
+                : 'No spent or outgoing transactions recorded yet.'}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.historyListWrap}>
+            {filteredItems.map((tx, idx) => {
+              const meta = getTypeMeta(tx);
+              const isPositive = tx.amount > 0;
+              return (
+                <View key={tx._id || idx} style={styles.historyItemCard}>
+                  <View style={[styles.historyItemIcon, { backgroundColor: meta.bg, borderColor: meta.borderColor }]}>
+                    <Icon name={meta.icon} size={20} color={meta.color} />
+                  </View>
+
+                  <View style={{ flex: 1, marginLeft: 12, marginRight: 8 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={[styles.historyItemTitle, { color: palette.foreground }]} numberOfLines={1}>
+                        {tx.description || meta.label}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                      <Text style={styles.historyItemDate}>{formatDate(tx.createdAt)}</Text>
+                      {tx.status && tx.status !== 'completed' ? (
+                        <View style={[styles.historyStatusPill, { backgroundColor: tx.status === 'pending' ? 'rgba(251, 191, 36, 0.2)' : 'rgba(239, 68, 68, 0.2)' }]}>
+                          <Text style={[styles.historyStatusText, { color: tx.status === 'pending' ? '#fbbf24' : '#ef4444' }]}>
+                            {tx.status.toUpperCase()}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  </View>
+
+                  <View style={{ alignItems: 'flex-end' }}>
+                    <Text
+                      style={[
+                        styles.historyItemAmount,
+                        { color: isPositive ? '#10b981' : '#f42a98' },
+                      ]}
+                    >
+                      {isPositive ? `+ ${tx.amount.toLocaleString()}` : `- ${Math.abs(tx.amount).toLocaleString()}`}
+                    </Text>
+                    <Text style={styles.historyItemUnit}>Coins</Text>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
       </ScrollView>
     </View>
   );
@@ -1099,13 +2447,7 @@ export function FreeDiamondsScreen({ palette, onBack }: { palette: ThemeColors; 
 }
 
 export function RankingScreen({ palette, onBack }: { palette: ThemeColors; onBack: () => void }) {
-  const top = [{ name: 'Anaya Khan_23546', value: '2.7 M', image: avatarImages[0] }, { name: 'Alexa deo_00979', value: '2.6 M', image: avatarImages[1] }, { name: 'Saniya lieo_5557', value: '2.4 M', image: avatarImages[2] }, { name: 'Moondile_12345', value: '2.0 M', image: avatarImages[3] }];
-  return (
-    <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <Header title="Top Gifters" palette={palette} onBack={onBack} />
-      <LinearGradient colors={[palette.purple, palette.pink]} style={styles.rankingTop}><View style={styles.rankTabs}><Text style={styles.rankTabActive}>Top Gifters</Text><Text style={styles.rankTab}>Star Ranking</Text><Text style={styles.rankTab}>Live Duration</Text></View><View style={styles.podium}><View style={styles.podiumPerson}><Avatar uri={avatarImages[1]} size={58} ring /><Text style={styles.podiumName}>Alexa deo</Text><Text style={styles.podiumValue}>2.9 M</Text></View><View style={styles.podiumPerson}><Avatar uri={avatarImages[0]} size={82} ring /><Text style={styles.podiumName}>Anaya Khan</Text><Text style={styles.podiumValue}>3.0 M</Text></View><View style={styles.podiumPerson}><Avatar uri={avatarImages[2]} size={58} ring /><Text style={styles.podiumName}>Moondile</Text><Text style={styles.podiumValue}>2.8 M</Text></View></View></LinearGradient><ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, paddingBottom: 60 }}>{top.map((person, index) => <View key={person.name} style={[styles.rankingRow, { backgroundColor: palette.card }]}><Text style={[styles.rankNumber, { color: palette.primary }]}>{index + 4}</Text><Avatar uri={person.image} size={40} /><Text style={[styles.rankingName, { color: palette.foreground }]}>{person.name}</Text><Text style={[styles.rankingValue, { color: palette.gold }]}><Icon name="diamond" size={14} color={palette.gold} /> {person.value}</Text></View>)}</ScrollView>
-    </View>
-  );
+  return <LeaderboardScreen palette={palette} onBack={onBack} />;
 }
 
 export function AuthScreen({ palette, onBack, onComplete }: { palette: ThemeColors; onBack: () => void; onComplete: () => void }) {
@@ -1143,59 +2485,218 @@ export function AuthScreen({ palette, onBack, onComplete }: { palette: ThemeColo
 }
 
 export function SetupScreen({ palette, onBack, onDone }: { palette: ThemeColors; onBack: () => void; onDone: () => void }) {
-  const [name, setName] = useState('');
-  const [gender, setGender] = useState('Woman');
+  const { user, completeProfile, uploadAvatar, uploadCover } = useAuth();
+  const [displayName, setDisplayName] = useState(user?.displayName || '');
+  const [username, setUsername] = useState(user?.username || '');
+  const [bio, setBio] = useState(user?.bio || '');
+  const [gender, setGender] = useState(user?.gender || 'Woman');
+  const [avatarUri, setAvatarUri] = useState<string | null>(null);
+  const [coverUri, setCoverUri] = useState<string | null>(user?.coverUrl || null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const pickAvatarImage = async () => {
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.6,
+      });
+      if (!result.canceled && result.assets?.[0]?.uri) {
+        setAvatarUri(result.assets[0].uri);
+      }
+    } catch (e) {}
+  };
+
+  const pickCoverImage = async () => {
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [16, 8],
+        quality: 0.7,
+      });
+      if (!result.canceled && result.assets?.[0]?.uri) {
+        setCoverUri(result.assets[0].uri);
+      }
+    } catch (e) {}
+  };
+
+  const handleSave = async () => {
+    if (displayName.trim().length < 3) {
+      setError('Display name must be at least 3 characters');
+      return;
+    }
+    if (username.trim().length < 3 || username.trim().length > 20 || !/^[a-z0-9_]+$/.test(username.trim())) {
+      setError('Username must be 3-20 chars: lowercase, numbers, and underscores only');
+      return;
+    }
+    try {
+      setLoading(true);
+      setError('');
+      if (coverUri && coverUri !== user?.coverUrl) {
+        await uploadCover(coverUri);
+      }
+      if (avatarUri) {
+        await uploadAvatar(avatarUri);
+      }
+      await completeProfile({
+        username: username.trim(),
+        displayName: displayName.trim(),
+        gender,
+        bio: bio.trim(),
+      });
+      onDone();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save profile');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <Header title="Profile setup" palette={palette} onBack={onBack} />
-      <ScrollView contentContainerStyle={{ padding: 22, paddingBottom: 112 }}>
-        <Text style={[styles.setupEyebrow, { color: palette.primary }]}>MAKE IT YOURS</Text><Text style={[styles.setupTitle, { color: palette.foreground }]}>Tell the room who you are.</Text><Text style={[styles.authCopy, { color: palette.mutedText }]}>You can change these details any time from your profile.</Text><View style={styles.setupAvatar}><Avatar uri={avatarImages[0]} size={94} ring /><Pressable style={[styles.cameraButton, { backgroundColor: palette.primary }]}><Icon name="camera" size={16} color="#fff" /></Pressable></View><Text style={[styles.inputLabel, { color: palette.foreground }]}>Username</Text><View style={[styles.authInput, { backgroundColor: palette.card, borderColor: palette.border }]}><Icon name="at" size={18} color={palette.mutedForeground} /><TextInput value={name} onChangeText={setName} placeholder="Your display name" placeholderTextColor={palette.mutedForeground} style={[styles.authInputText, { color: palette.foreground }]} /></View><Text style={[styles.inputLabel, { color: palette.foreground }]}>Gender</Text><View style={styles.genderRow}>{['Woman', 'Man', 'Prefer not to say'].map((item) => <Pressable key={item} onPress={() => setGender(item)} style={[styles.genderChip, { backgroundColor: gender === item ? palette.primary : palette.secondary }]}><Text style={[styles.genderText, { color: gender === item ? '#fff' : palette.mutedText }]}>{item}</Text></Pressable>)}</View><Text style={[styles.inputLabel, { color: palette.foreground }]}>Birthday</Text><View style={[styles.authInput, { backgroundColor: palette.card, borderColor: palette.border }]}><Icon name="calendar-outline" size={18} color={palette.mutedForeground} /><Text style={[styles.authInputText, { color: palette.mutedText }]}>Choose your birthday</Text></View><Pressable onPress={onDone} style={[styles.authPrimary, { backgroundColor: palette.primary }]}><Text style={styles.authPrimaryText}>Save profile</Text><Icon name="checkmark" size={18} color="#fff" /></Pressable></ScrollView>
+      <Header title="Profile Setup" palette={palette} onBack={onBack} />
+      <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 112 }}>
+        <Text style={[styles.setupEyebrow, { color: palette.primary }]}>MAKE IT YOURS</Text>
+        <Text style={[styles.setupTitle, { color: palette.foreground }]}>Customize your profile.</Text>
+        <Text style={[styles.authCopy, { color: palette.mutedText }]}>Update your cover banner, avatar, and personal details.</Text>
+
+        {/* Cover Photo & Avatar Preview */}
+        <View style={styles.coverPreviewContainer}>
+          <Pressable onPress={pickCoverImage} style={styles.coverImagePressable}>
+            {coverUri || user?.coverUrl ? (
+              <Image source={{ uri: coverUri || user?.coverUrl }} style={styles.coverImage} />
+            ) : (
+              <LinearGradient colors={['#251b44', '#15102c']} style={styles.coverPlaceholder}>
+                <Icon name="image-outline" size={28} color="rgba(255,255,255,0.6)" />
+                <Text style={styles.coverPlaceholderText}>Tap to add Cover Photo</Text>
+              </LinearGradient>
+            )}
+            <View style={styles.coverBadge}>
+              <Icon name="camera" size={13} color="#fff" />
+              <Text style={styles.coverBadgeText}>Change Cover</Text>
+            </View>
+          </Pressable>
+
+          <View style={styles.setupAvatar}>
+            <Avatar uri={avatarUri || user?.avatarUrl} size={88} ring />
+            <Pressable onPress={pickAvatarImage} style={[styles.cameraButton, { backgroundColor: palette.primary }]}>
+              <Icon name="camera" size={15} color="#fff" />
+            </Pressable>
+          </View>
+        </View>
+
+        {error ? <Text style={{ color: palette.destructive, marginBottom: 14 }}>{error}</Text> : null}
+
+        <Text style={[styles.inputLabel, { color: palette.foreground }]}>Username</Text>
+        <View style={[styles.authInput, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <Icon name="at" size={18} color={palette.mutedForeground} />
+          <TextInput
+            value={username}
+            onChangeText={setUsername}
+            placeholder="Your username"
+            placeholderTextColor={palette.mutedForeground}
+            style={[styles.authInputText, { color: palette.foreground }]}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+        </View>
+
+        <Text style={[styles.inputLabel, { color: palette.foreground }]}>Display Name</Text>
+        <View style={[styles.authInput, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <Icon name="person-outline" size={18} color={palette.mutedForeground} />
+          <TextInput
+            value={displayName}
+            onChangeText={setDisplayName}
+            placeholder="Your display name"
+            placeholderTextColor={palette.mutedForeground}
+            style={[styles.authInputText, { color: palette.foreground }]}
+          />
+        </View>
+
+        <Text style={[styles.inputLabel, { color: palette.foreground }]}>Bio / Status</Text>
+        <View style={[styles.authInput, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <Icon name="create-outline" size={18} color={palette.mutedForeground} />
+          <TextInput
+            value={bio}
+            onChangeText={setBio}
+            placeholder="Write a brief bio..."
+            placeholderTextColor={palette.mutedForeground}
+            style={[styles.authInputText, { color: palette.foreground }]}
+          />
+        </View>
+
+        <Text style={[styles.inputLabel, { color: palette.foreground }]}>Gender</Text>
+        <View style={styles.genderRow}>
+          {['Woman', 'Man', 'Prefer not to say'].map((item) => (
+            <Pressable
+              key={item}
+              onPress={() => setGender(item)}
+              style={[styles.genderChip, { backgroundColor: gender === item ? palette.primary : palette.secondary }]}
+            >
+              <Text style={[styles.genderText, { color: gender === item ? '#fff' : palette.mutedText }]}>{item}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <Pressable
+          onPress={handleSave}
+          disabled={loading}
+          style={[styles.authPrimary, { backgroundColor: palette.primary, opacity: loading ? 0.7 : 1 }]}
+        >
+          <Text style={styles.authPrimaryText}>Save profile</Text>
+          <Icon name="checkmark" size={18} color="#fff" />
+        </Pressable>
+      </ScrollView>
     </View>
   );
 }
 
-export function ChatScreen({ palette, onBack, conversationId }: { palette: ThemeColors; onBack: () => void; conversationId: string }) {
-  const conversation = conversations.find((item) => item.id === conversationId) ?? conversations[0];
-  const markConversationRead = useStreamStore((state) => state.markConversationRead);
-  const [message, setMessage] = useState('');
-  const [messages, setMessages] = useState(() => [
-    { id: `${conversation.id}-1`, text: 'Hello', mine: true, type: 'text' as const },
-    { id: `${conversation.id}-2`, text: conversation.message, mine: false, type: 'text' as const },
-    { id: `${conversation.id}-3`, text: conversation.id === 'c1' ? 'How are you dear?' : 'I will reply when I finish this live.', mine: false, type: 'text' as const },
-    { id: `${conversation.id}-4`, text: 'Video Call  •  00:56 min', mine: false, type: 'call' as const },
-  ]);
-  React.useEffect(() => { markConversationRead(conversation.id); }, [conversation.id, markConversationRead]);
-  return (
-    <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <Header title={conversation.name} palette={palette} onBack={onBack} right={<View style={styles.chatHeaderActions}><Icon name="videocam" size={22} color={palette.foreground} /><Icon name="ellipsis-vertical" size={22} color={palette.foreground} /></View>} />
-      <ScrollView contentContainerStyle={styles.chatContent}>
-        <View style={styles.todayPill}><Text style={[styles.todayText, { color: palette.mutedText }]}>Today</Text></View>
-        {messages.map((item) => <View key={item.id} style={[styles.chatBubbleRow, item.mine && { justifyContent: 'flex-end' }]}>{!item.mine ? <Avatar uri={avatarImages[3]} size={30} /> : null}<View style={[styles.chatBubble, { backgroundColor: item.mine ? palette.primary : palette.card }, item.type === 'call' && { paddingVertical: 17 }]}>{item.type === 'call' ? <><View style={styles.callIcon}><Icon name="videocam" size={17} color={palette.primary} /></View><Text style={[styles.callTitle, { color: palette.foreground }]}>Video Call</Text><Text style={[styles.callMeta, { color: palette.mutedText }]}>00:56 min     10:48 pm</Text></> : <Text style={styles.chatBubbleText}>{item.text}</Text>}</View>{item.mine ? <Avatar uri={avatarImages[0]} size={30} /> : null}</View>)}
-        <Image source={{ uri: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=400&q=80' }} style={styles.chatPhoto} />
-      </ScrollView>
-      <View style={[styles.quickReplies, { borderTopColor: palette.border }]}>{['Hello', 'How are you??', 'I like You', 'I Miss'].map((item) => <Pressable key={item} onPress={() => setMessage(item)} style={[styles.quickReply, { backgroundColor: palette.secondary }]}><Text style={[styles.quickReplyText, { color: palette.foreground }]}>{item}</Text></Pressable>)}</View>
-      <View style={[styles.chatInputRow, { backgroundColor: palette.card, borderColor: palette.border }]}><TextInput value={message} onChangeText={setMessage} placeholder="Say something..." placeholderTextColor={palette.mutedForeground} style={[styles.chatInput, { color: palette.foreground }]} /><Icon name="camera" size={21} color={palette.mutedForeground} /><Pressable onPress={() => { if (message.trim()) { setMessages((items) => [...items, { id: `local-${Date.now()}`, text: message, mine: true, type: 'text' as const }]); setMessage(''); } }} style={[styles.sendButton, { backgroundColor: palette.primary }]}><Icon name="paper-plane" size={17} color="#fff" /></Pressable></View>
-    </View>
-  );
-}
+
+
+const comparePkGifters = (a: any, b: any) => {
+  const aId = String(a.userId);
+  const bId = String(b.userId);
+  return b.totalCoins - a.totalCoins || (aId < bId ? -1 : aId > bId ? 1 : 0);
+};
+
+type GiftDestination = {
+  broadcastId: string; recipientName: string; expectedRecipientId: string;
+  expectedBattleId: string | null; expectedLegacyPkStartedAt: string | null;
+};
 
 export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isBroadcaster = false }: { palette: ThemeColors; mode: RoomMode; onClose: () => void; broadcastId?: string; channelName?: string; isBroadcaster?: boolean }) {
   const insets = useSafeAreaInsets();
-  const sendGift = useStreamStore((state) => state.sendGift);
-  const addPkScore = useStreamStore((state) => state.addPkScore);
-  const resetPkScores = useStreamStore((state) => state.resetPkScores);
   const coins = useStreamStore((state) => state.coins);
-  const pkScores = useStreamStore((state) => state.pkScores);
+  const pkSession = useStreamStore((state) => state.pkSession);
+  const setPkSession = useStreamStore((state) => state.setPkSession);
+  const incomingPkInvite = useStreamStore((state) => state.incomingPkInvite);
+  const setIncomingPkInvite = useStreamStore((state) => state.setIncomingPkInvite);
+  const updatePkBattleScores = useStreamStore((state) => state.updatePkBattleScores);
+  const clearPkBattle = useStreamStore((state) => state.clearPkBattle);
+  const pkTopGifters = useStreamStore((state) => state.pkTopGifters);
+  const setPkTopGifters = useStreamStore((state) => state.setPkTopGifters);
   const following = useStreamStore((state) => state.following);
   const toggleFollowing = useStreamStore((state) => state.toggleFollowing);
   const [giftOpen, setGiftOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [activeGiftsList, setActiveGiftsList] = useState<any[]>(gifts);
-  const [selectedGift, setSelectedGift] = useState<any>(gifts[0]);
+  const [pkInviteSheetOpen, setPkInviteSheetOpen] = useState(false);
+  const [endingPk, setEndingPk] = useState(false);
+  const endingPkRef = useRef(false);
+  const [outgoingPkInvite, setOutgoingPkInvite] = useState<any>(null);
+  const [activeGiftsList, setActiveGiftsList] = useState<any[]>([]);
+  const [selectedGift, setSelectedGift] = useState<any>(null);
+  const [receivedGift, setReceivedGift] = useState<any>(null);
+  const [giftSending, setGiftSending] = useState(false);
+  const [giftPending, setGiftPending] = useState(false);
+  const [giftDestination, setGiftDestination] = useState<GiftDestination | null>(null);
+  const giftInFlight = useRef(false);
+  const giftRequest = useRef<(GiftDestination & { gift: any; requestId: string }) | null>(null);
+  const recoverPkStateRef = useRef<(() => Promise<void>) | null>(null);
   const [showGift, setShowGift] = useState(false);
-  const [winner, setWinner] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [secondsLeft, setSecondsLeft] = useState(124);
   
   const [entryEffects, setEntryEffects] = useState<any[]>([]);
   const [levelUpEvents, setLevelUpEvents] = useState<any[]>([]);
@@ -1225,7 +2726,7 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
       if (items) setStoreItems(items);
     }).catch(console.error);
   }, []);
-  const [chatFeed, setChatFeed] = useState<any[]>([{ sender: { displayName: 'System' }, text: 'Welcome to the room. Be kind and have fun.' }]);
+  const [chatFeed, setChatFeed] = useState<any[]>([]);
   const [viewerCount, setViewerCount] = useState(0);
   const [chatMessage, setChatMessage] = useState('');
   const [broadcastDetails, setBroadcastDetails] = useState<any>(null);
@@ -1239,10 +2740,102 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
   React.useEffect(() => {
     if (!broadcastId) return;
     let isMounted = true;
-    
+
+    const idOf = (value: any) => (value?._id || value || '').toString();
+    const restorePkSnapshot = (snapshot: any) => {
+      if (!isMounted || !snapshot?.pk) return;
+      const pk = snapshot.pk;
+      const battle = snapshot.battle;
+      const battleId = idOf(pk.battleId || battle?._id) || undefined;
+      const revision = Number(pk.revision ?? battle?.revision ?? 0);
+      const current = useStreamStore.getState().pkSession;
+      if (current?.battleId === battleId && revision < (current.revision ?? 0)) return;
+
+      const broadcast = snapshot.broadcast || null;
+      const localBroadcastId = idOf(snapshot.broadcastId || broadcast?._id || broadcastId);
+      const opponentBroadcastId = idOf(pk.opponentBroadcastId ||
+        (idOf(battle?.broadcastA) === localBroadcastId ? battle?.broadcastB : battle?.broadcastA));
+      const hostAUser = battle?.hostA || (pk.pkRole === 'hostA' ? broadcast?.broadcaster : pk.opponentUserId) || null;
+      const hostBUser = battle?.hostB || (pk.pkRole === 'hostB' ? broadcast?.broadcaster : pk.opponentUserId) || null;
+      const broadcastIdA = idOf(battle?.broadcastA) || (pk.pkRole === 'hostA' ? localBroadcastId : opponentBroadcastId);
+      const broadcastIdB = idOf(battle?.broadcastB) || (pk.pkRole === 'hostB' ? localBroadcastId : opponentBroadcastId);
+
+      if (pk.status === 'invited') {
+        if (isBroadcaster && pk.pkRole === 'hostB') {
+          setPkSession(null);
+          setIncomingPkInvite({
+            battleId,
+            revision,
+            serverTime: snapshot.serverTime,
+            fromBroadcast: pk.opponentBroadcastId,
+            toBroadcast: broadcast,
+            fromUser: battle?.hostA || pk.opponentUserId,
+            toUser: broadcast?.broadcaster,
+            durationSeconds: 600,
+            expiresAt: pk.inviteExpiresAt,
+          });
+        } else if (isBroadcaster && pk.pkRole === 'hostA') {
+          setIncomingPkInvite(null);
+          setPkSession(null);
+          setOutgoingPkInvite({
+            battleId, revision, expiresAt: pk.inviteExpiresAt, serverTime: snapshot.serverTime,
+            opponentBroadcastId, opponentName: battle?.hostB?.displayName || battle?.hostB?.username,
+          });
+        }
+        return;
+      }
+
+      if (pk.status === 'active' || pk.status === 'ended') {
+        setOutgoingPkInvite(null);
+        setIncomingPkInvite(null);
+        setPkSession({
+          status: pk.status,
+          battleId,
+          revision,
+          broadcastIdA,
+          broadcastIdB,
+          hostAUser,
+          hostBUser,
+          startedAt: pk.startedAt || battle?.startedAt || null,
+          endsAt: pk.endsAt || battle?.endsAt || null,
+          durationSeconds: pk.durationSeconds || battle?.durationSeconds || 600,
+          scores: pk.scores || battle?.scores || { hostA: 0, hostB: 0 },
+          winnerId: pk.winnerId || battle?.winnerId || null,
+          result: pk.result || battle?.result || null,
+          reason: pk.endReason || battle?.endReason || undefined,
+          rewardStatus: battle?.rewardStatus ?? null,
+          hostConnections: snapshot.hostConnections || [],
+          topGifters: pk.topGifters || battle?.topGifters || [],
+        });
+        const gifters = pk.topGifters || battle?.topGifters;
+        if (Array.isArray(gifters)) {
+          setPkTopGifters({
+            hostA: gifters.filter((g: any) => g.side === 'hostA').sort(comparePkGifters).slice(0, 3),
+            hostB: gifters.filter((g: any) => g.side === 'hostB').sort(comparePkGifters).slice(0, 3),
+          });
+        }
+        return;
+      }
+
+      if (current && (current.battleId === battleId || current.broadcastIdA === localBroadcastId || current.broadcastIdB === localBroadcastId)) {
+        setPkSession(null);
+        setPkTopGifters(null);
+      }
+      setOutgoingPkInvite(null);
+      const incoming = useStreamStore.getState().incomingPkInvite;
+      if (incoming && idOf(incoming.toBroadcast) === localBroadcastId) setIncomingPkInvite(null);
+    };
+
+    const recoverPkState = async () => {
+      const snapshot = await getPkStatus(broadcastId);
+      restorePkSnapshot(snapshot);
+    };
+    recoverPkStateRef.current = recoverPkState;
+
     getBroadcastById(broadcastId).then(data => {
       if (isMounted && data) setBroadcastDetails(data);
     }).catch(console.error);
+    recoverPkState().catch(console.error);
     
     let durationTimer = setInterval(() => {
       setDuration(d => d + 1);
@@ -1257,19 +2850,35 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
       AsyncStorage.removeItem('active-broadcast').catch(() => {});
       const msg =
         data?.reason === 'admin_forced'
-          ? 'تم إنهاء هذا البث بواسطة إدارة التطبيق'
-          : 'انتهى البث المباشر';
-      Alert.alert('تنبيه', msg, [{ text: 'حسناً' }]);
+          ? 'This broadcast was ended by administration'
+          : 'The live broadcast has ended';
+      Alert.alert('Notice', msg, [{ text: 'OK' }]);
       onClose();
     };
+    const handlePkHostConnection = (event: any) => {
+      const current = useStreamStore.getState().pkSession;
+      if (!current || current.status !== 'active' || current.battleId !== event.battleId ||
+          ![current.broadcastIdA, current.broadcastIdB].includes(event.broadcastId)) return;
+      setPkSession(previous => previous ? { ...previous, hostConnections: [
+        ...(previous.hostConnections || []).filter(host => host.broadcastId !== event.broadcastId),
+        { broadcastId: event.broadcastId, status: event.status, reconnectDeadline: event.reconnectDeadline || null },
+      ] } : previous);
+    };
+    const handlePkRewardStatus = (event: any) => {
+      const current = useStreamStore.getState().pkSession;
+      if (current?.battleId === event.battleId && current.status === 'ended') {
+        setPkSession(previous => previous ? { ...previous, rewardStatus: event.rewardStatus } : previous);
+      }
+    };
     const handleBroadcasterDisconnected = () => {
-      setChatFeed(prev => [...prev, `Broadcaster disconnected...`].slice(-8));
+      setChatFeed(prev => [...prev, { sender: { displayName: 'System' }, text: 'Broadcaster disconnected...' }].slice(-12));
     };
     const handleBroadcasterReconnected = () => {
-      setChatFeed(prev => [...prev, `Broadcaster reconnected!`].slice(-8));
+      setChatFeed(prev => [...prev, { sender: { displayName: 'System' }, text: 'Broadcaster reconnected!' }].slice(-12));
     };
     const handleGiftReceived = (data: any) => {
-      setSelectedGift(data.gift);
+      if (data?.broadcastId !== broadcastId) return;
+      setReceivedGift(data.gift);
       setShowGift(true);
       setTimeout(() => setShowGift(false), 1600);
     };
@@ -1282,18 +2891,192 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
       setTimeout(() => setLevelUpEvents(prev => prev.filter(e => e !== data)), 4000);
     };
 
-    socketService.connect().then(() => {
-      if (!isMounted) return;
-      socketService.joinRoom(broadcastId);
-      socketService.on('viewerCount', handleViewerCount);
-      socketService.on('newMessage', handleNewMessage);
-      socketService.on('broadcastEnded', handleBroadcastEnded);
-      socketService.on('broadcasterDisconnected', handleBroadcasterDisconnected);
-      socketService.on('broadcasterReconnected', handleBroadcasterReconnected);
-      socketService.on('giftReceived', handleGiftReceived);
-      socketService.on('userEntryEffect', handleEntryEffect);
-      socketService.on('levelUp', handleLevelUp);
-    });
+    const handlePkInviteReceived = (data: any) => {
+      if (isBroadcaster && idOf(data?.toBroadcast) === broadcastId) {
+        setIncomingPkInvite(data);
+      }
+    };
+    const handlePkDeclined = () => {
+      if (isBroadcaster) {
+        Alert.alert('PK Battle', 'The invited broadcaster declined your challenge.');
+      }
+    };
+    const handlePkStarted = (data: any) => {
+      const eventBroadcastA = idOf(data.broadcastA?._id || data.broadcastIdA);
+      const eventBroadcastB = idOf(data.broadcastB?._id || data.broadcastIdB);
+      if (eventBroadcastA !== broadcastId && eventBroadcastB !== broadcastId) return;
+      const currentSession = useStreamStore.getState().pkSession;
+      if (currentSession?.battleId === data?.battleId && data?.revision !== undefined &&
+          data.revision <= (currentSession.revision ?? 0)) return;
+      if (currentSession?.battleId === data?.battleId && data?.revision !== undefined &&
+          data.revision > (currentSession.revision ?? 0) + 1) {
+        recoverPkState().catch(console.error);
+        return;
+      }
+      if (currentSession?.battleId && data?.battleId && currentSession.battleId !== data.battleId) {
+        const currentStartedAt = currentSession.startedAt ? new Date(currentSession.startedAt).getTime() : 0;
+        const incomingStartedAt = data.startedAt ? new Date(data.startedAt).getTime() : 0;
+        if (currentStartedAt && incomingStartedAt && incomingStartedAt <= currentStartedAt) return;
+      }
+      const bIdA = (data.broadcastA?._id || data.broadcastIdA || '').toString();
+      const bIdB = (data.broadcastB?._id || data.broadcastIdB || '').toString();
+      const hostA = data.hostA || data.broadcastA?.broadcaster || null;
+      const hostB = data.hostB || data.broadcastB?.broadcaster || null;
+
+      setPkSession({
+        status: 'active',
+        battleId: data.battleId,
+        revision: data.revision,
+        broadcastIdA: bIdA,
+        broadcastIdB: bIdB,
+        hostAUser: hostA,
+        hostBUser: hostB,
+        scores: data.scores || { hostA: 0, hostB: 0 },
+        startedAt: data.startedAt || new Date().toISOString(),
+        endsAt: data.endsAt || null,
+        durationSeconds: data.durationSeconds || 600,
+        winnerId: null,
+        result: null,
+      });
+      setOutgoingPkInvite(null);
+      setIncomingPkInvite(null);
+      if (data.scores) {
+        updatePkBattleScores(data.scores);
+      }
+    };
+    const handlePkScoreUpdated = (data: any) => {
+      const currentSession = useStreamStore.getState().pkSession;
+      if (!data?.scores || data.battleId !== currentSession?.battleId) {
+        if (data?.battleId) recoverPkState().catch(console.error);
+        return;
+      }
+      if (data.revision !== undefined && data.revision < (currentSession?.revision ?? 0)) return;
+      if (data.revision !== undefined && data.revision > (currentSession?.revision ?? 0) + 1) {
+        recoverPkState().catch(console.error);
+        return;
+      }
+      updatePkBattleScores(data.scores, data.revision);
+    };
+    const handlePkTopGiftersUpdated = (data: any) => {
+      const currentSession = useStreamStore.getState().pkSession;
+      if (data?.battleId !== currentSession?.battleId) {
+        if (data?.battleId) recoverPkState().catch(console.error);
+        return;
+      }
+      if (data?.revision !== undefined && data.revision < (currentSession?.revision ?? 0)) return;
+      if (data?.revision !== undefined && data.revision > (currentSession?.revision ?? 0) + 1) {
+        recoverPkState().catch(console.error);
+        return;
+      }
+      setPkTopGifters(data);
+    };
+    const handlePkEnded = (data: any) => {
+      const currentSession = useStreamStore.getState().pkSession;
+      if (currentSession?.battleId && data?.battleId && data.battleId !== currentSession.battleId) return;
+      if (data?.revision !== undefined && data.revision < (currentSession?.revision ?? 0)) return;
+      if (!currentSession || (data?.revision !== undefined && data.revision > (currentSession.revision ?? 0) + 1)) {
+        recoverPkState().catch(console.error);
+        return;
+      }
+      setPkSession((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              status: 'ended',
+              revision: data.revision ?? prev.revision,
+              winnerId: data.winnerId,
+              result: data.result,
+              scores: data.scores || prev.scores,
+              reason: data.reason,
+              rewardStatus: data.rewardStatus,
+              bonusDiamonds: data.bonusDiamonds,
+              streakMilestone: data.streakMilestone,
+              winnerNewStreak: data.winnerNewStreak,
+              topGifters: data.topGifters,
+            }
+          : {
+              status: 'ended',
+              battleId: data.battleId,
+              revision: data.revision,
+              broadcastIdA: (data.broadcastIdA || '').toString(),
+              broadcastIdB: (data.broadcastIdB || '').toString(),
+              hostAUser: data.hostAUser || null,
+              hostBUser: data.hostBUser || null,
+              winnerId: data.winnerId,
+              result: data.result,
+              scores: data.scores || { hostA: 0, hostB: 0 },
+              reason: data.reason,
+              rewardStatus: data.rewardStatus,
+              bonusDiamonds: data.bonusDiamonds,
+              streakMilestone: data.streakMilestone,
+              winnerNewStreak: data.winnerNewStreak,
+              topGifters: data.topGifters,
+              durationSeconds: 600,
+              startedAt: null,
+              endsAt: null,
+            }
+      );
+    };
+
+    const handlePkInvitationClosed = (data: any) => {
+      const pendingInvite = useStreamStore.getState().incomingPkInvite;
+      if (data?.battleId && pendingInvite?.battleId && data.battleId !== pendingInvite.battleId &&
+          data.battleId !== useStreamStore.getState().pkSession?.battleId) return;
+      if (idOf(data?.broadcastA) !== broadcastId && idOf(data?.broadcastB) !== broadcastId) return;
+      if (pendingInvite && idOf(pendingInvite.toBroadcast) === broadcastId) setIncomingPkInvite(null);
+      if (data?.status === 'declined' && isBroadcaster && String(data?.hostA) === String(user?._id)) {
+        Alert.alert('PK Battle', 'The invited broadcaster declined your challenge.');
+      }
+      recoverPkState().catch(console.error);
+    };
+
+    let lastJoinedSocketId: string | null = null;
+    let recoveryInFlight: Promise<void> | null = null;
+    const joinAndRecover = async (socketId?: string | null) => {
+      if (!isMounted || !socketService.isConnected()) return;
+      const activeSocketId = socketId || socketService.getSocketId();
+      if (activeSocketId && lastJoinedSocketId !== activeSocketId) {
+        lastJoinedSocketId = activeSocketId;
+        await socketService.joinRoom(broadcastId);
+      }
+      if (recoveryInFlight) return recoveryInFlight;
+      recoveryInFlight = recoverPkState().catch((error) => {
+        console.error(error);
+      }).finally(() => {
+        recoveryInFlight = null;
+      });
+      return recoveryInFlight;
+    };
+    const handleSocketConnect = (connection: any) => {
+      void joinAndRecover(connection?.id).catch(console.error);
+    };
+    const handleAppState = (state: string) => {
+      if (state !== 'active') return;
+      if (socketService.isConnected()) void joinAndRecover(socketService.getSocketId());
+      else socketService.connect().then(() => joinAndRecover(socketService.getSocketId())).catch(console.error);
+    };
+
+    socketService.on('connect', handleSocketConnect);
+    socketService.on('viewerCount', handleViewerCount);
+    socketService.on('newMessage', handleNewMessage);
+    socketService.on('broadcastEnded', handleBroadcastEnded);
+    socketService.on('pkHostConnection', handlePkHostConnection);
+    socketService.on('pkRewardStatus', handlePkRewardStatus);
+    socketService.on('broadcasterDisconnected', handleBroadcasterDisconnected);
+    socketService.on('broadcasterReconnected', handleBroadcasterReconnected);
+    socketService.on('giftReceived', handleGiftReceived);
+    socketService.on('userEntryEffect', handleEntryEffect);
+    socketService.on('levelUp', handleLevelUp);
+    socketService.on('pkInviteReceived', handlePkInviteReceived);
+    socketService.on('pkDeclined', handlePkDeclined);
+    socketService.on('pkInvitationClosed', handlePkInvitationClosed);
+    socketService.on('pkStarted', handlePkStarted);
+    socketService.on('pkScoreUpdated', handlePkScoreUpdated);
+    socketService.on('pkTopGiftersUpdated', handlePkTopGiftersUpdated);
+    socketService.on('pkEnded', handlePkEnded);
+    const appStateSubscription = AppState.addEventListener('change', handleAppState);
+
+    socketService.connect().then(() => joinAndRecover(socketService.getSocketId())).catch(console.error);
 
     let heartbeatTimer: any;
     if (isBroadcaster) {
@@ -1304,16 +3087,29 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
 
     return () => {
       isMounted = false;
+      if (recoverPkStateRef.current === recoverPkState) recoverPkStateRef.current = null;
+      appStateSubscription.remove();
       if (broadcastId) socketService.leaveRoom(broadcastId);
       
+      socketService.off('connect', handleSocketConnect);
       socketService.off('viewerCount', handleViewerCount);
       socketService.off('newMessage', handleNewMessage);
       socketService.off('broadcastEnded', handleBroadcastEnded);
+      socketService.off('pkHostConnection', handlePkHostConnection);
+      socketService.off('pkRewardStatus', handlePkRewardStatus);
       socketService.off('broadcasterDisconnected', handleBroadcasterDisconnected);
       socketService.off('broadcasterReconnected', handleBroadcasterReconnected);
       socketService.off('giftReceived', handleGiftReceived);
       socketService.off('userEntryEffect', handleEntryEffect);
       socketService.off('levelUp', handleLevelUp);
+      socketService.off('pkInviteReceived', handlePkInviteReceived);
+      socketService.off('pkDeclined', handlePkDeclined);
+      socketService.off('pkInvitationClosed', handlePkInvitationClosed);
+      socketService.off('pkStarted', handlePkStarted);
+      socketService.off('pkScoreUpdated', handlePkScoreUpdated);
+      socketService.off('pkTopGiftersUpdated', handlePkTopGiftersUpdated);
+      socketService.off('pkEnded', handlePkEnded);
+      clearPkBattle();
 
       if (heartbeatTimer) clearInterval(heartbeatTimer);
       if (durationTimer) clearInterval(durationTimer);
@@ -1354,12 +3150,97 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
   };
   
   const formatDuration = `${String(Math.floor(duration / 60)).padStart(2, '0')}:${String(duration % 60).padStart(2, '0')}`;
-  const scoreTotal = Math.max(pkScores.left + pkScores.right, 1);
-  const formatTimer = `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(secondsLeft % 60).padStart(2, '0')}`;
-  const sendSelectedGift = () => {
-    if (broadcastId && sendGift(selectedGift.price)) {
-      socketService.sendGift(broadcastId, selectedGift);
-      // We don't show animation here, we rely on the socket event to trigger it for everyone!
+  const activePkSession = pkSession?.status === 'active' ? pkSession : null;
+  const broadcastRecipient = String(broadcastDetails?._id ?? '') === broadcastId
+    ? broadcastDetails?.broadcaster : null;
+  const giftPkSession = activePkSession &&
+    (activePkSession.broadcastIdA === broadcastId || activePkSession.broadcastIdB === broadcastId)
+    ? activePkSession : null;
+  const resolveGiftDestination = (targetId = broadcastId): GiftDestination | null => {
+    if (!targetId) return null;
+    const targetSide = giftPkSession?.broadcastIdA === targetId ? 'hostA'
+      : giftPkSession?.broadcastIdB === targetId ? 'hostB' : null;
+    const recipient = targetSide ? (targetSide === 'hostA' ? giftPkSession?.hostAUser : giftPkSession?.hostBUser)
+      : targetId === broadcastId ? broadcastRecipient : null;
+    const recipientId = recipient?._id?.toString();
+    const recipientName = recipient?.displayName || recipient?.username;
+    if (!recipientId || !recipientName || recipientId === user?._id) return null;
+    return { broadcastId: targetId, recipientName, expectedRecipientId: recipientId,
+      expectedBattleId: targetSide ? giftPkSession?.battleId ?? null : null,
+      expectedLegacyPkStartedAt: targetSide && !giftPkSession?.battleId ? giftPkSession?.startedAt ?? null : null };
+  };
+  const openGiftTray = (targetId?: string) => {
+    if (giftRequest.current) {
+      setGiftOpen(true);
+      return;
+    }
+    const destination = resolveGiftDestination(targetId);
+    if (!destination) {
+      Alert.alert('Gift unavailable', 'The recipient is still loading.');
+      return;
+    }
+    setGiftDestination(destination);
+    setGiftOpen(true);
+  };
+  const sendSelectedGift = async () => {
+    if (giftInFlight.current) return;
+    let request = giftRequest.current;
+    if (!request) {
+      if (!giftDestination || !selectedGift?.id) return;
+      const currentGiftDestination = resolveGiftDestination(giftDestination.broadcastId);
+      if (!currentGiftDestination ||
+          giftDestination.broadcastId !== currentGiftDestination.broadcastId ||
+          giftDestination.expectedRecipientId !== currentGiftDestination.expectedRecipientId ||
+          giftDestination.expectedBattleId !== currentGiftDestination.expectedBattleId ||
+          giftDestination.expectedLegacyPkStartedAt !== currentGiftDestination.expectedLegacyPkStartedAt) {
+        setGiftOpen(false);
+        setGiftDestination(null);
+        void recoverPkStateRef.current?.().catch(console.error);
+        Alert.alert('Gift not sent', 'The recipient or PK round changed. Review the gift tray again.');
+        return;
+      }
+      if (coins < selectedGift.price) {
+        Alert.alert('Gift not sent', 'Insufficient coins.');
+        return;
+      }
+      request = {
+        ...giftDestination,
+        gift: { id: selectedGift.id, price: selectedGift.price, count: 1 },
+        requestId: socketService.createRequestId(),
+      };
+      giftRequest.current = request;
+    }
+    giftInFlight.current = true;
+    setGiftSending(true);
+    try {
+      const result = await socketService.sendGift(request.broadcastId, request.gift, {
+        requestId: request.requestId,
+        expectedRecipientId: request.expectedRecipientId,
+        expectedBattleId: request.expectedBattleId,
+        expectedLegacyPkStartedAt: request.expectedLegacyPkStartedAt,
+      });
+      if (result.status === 'sent') {
+        giftRequest.current = null;
+        setGiftPending(false);
+        setGiftDestination(null);
+        setGiftOpen(false);
+      } else if (result.status === 'error') {
+        giftRequest.current = null;
+        setGiftPending(false);
+        setGiftDestination(null);
+        setGiftOpen(false);
+        void recoverPkStateRef.current?.().catch(console.error);
+        Alert.alert('Gift not sent', result.message || 'Review the recipient and PK state before sending again.');
+      } else {
+        setGiftPending(true);
+        Alert.alert('Gift status pending', 'Retry the same gift to check its status.');
+      }
+    } catch {
+      setGiftPending(true);
+      Alert.alert('Gift status pending', 'Retry the same gift to check its status.');
+    } finally {
+      giftInFlight.current = false;
+      setGiftSending(false);
     }
   };
   const sendMessage = () => {
@@ -1368,36 +3249,82 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
       setChatMessage('');
     }
   };
-  const shareRoom = () => { Share.share({ message: 'Join me in StreamZone live: https://streamzone.example/live' }); };
-  if (mode === 'voice') return <VoiceRoom palette={palette} onClose={onClose} />;
-  if (mode === 'multi') return <MultiLiveRoom palette={palette} onClose={onClose} />;
+  const shareRoom = () => { Share.share({ message: `Join me in StreamZone live: ${channelName || 'StreamZone'}` }); };
+  if (mode === 'voice' && broadcastId) return <VoiceRoomScreen roomId={broadcastId} palette={palette} onClose={onClose} />;
+  if (mode === 'pk' && !broadcastId) return <SafeAreaView style={{ flex: 1, backgroundColor: palette.background, padding: 20 }}>
+    <Text style={{ color: '#fff', marginBottom: 12 }}>Choose a live battle from Explore.</Text>
+    <PillButton label="Back" onPress={onClose} palette={palette} />
+  </SafeAreaView>;
   return (
     <View style={{ flex: 1, backgroundColor: '#17071d' }}>
       <StatusBar style="light" />
-      {mode === 'pk' ? (
-        <View style={styles.pkVideoRow}>
-          <Image source={streamParty} style={styles.pkImage} />
-          <Image source={streamHost} style={styles.pkImage} />
-          <View style={styles.pkLabel}><Text style={styles.pkLabelText}>PK  {formatTimer}</Text></View>
-        </View>
-      ) : (
+      {/* Video / Background Layer: single stream or dual-stream PK */}
         <View style={StyleSheet.absoluteFill}>
-          {broadcastId && channelName ? (
-            <AgoraVideoView ref={cameraRef} broadcastId={broadcastId} channelName={channelName} isBroadcaster={isBroadcaster} />
+          {broadcastId && (channelName || broadcastDetails?.channelName) ? (
+            <AgoraVideoView
+              ref={cameraRef}
+              broadcastId={broadcastId}
+              channelName={channelName || broadcastDetails?.channelName}
+              isBroadcaster={isBroadcaster}
+              pkMode={!!activePkSession}
+              pkBattleId={activePkSession?.battleId}
+              secondaryBroadcastId={
+                activePkSession
+                  ? broadcastId === activePkSession.broadcastIdA
+                    ? activePkSession.broadcastIdB
+                    : activePkSession.broadcastIdA
+                  : undefined
+              }
+              isHostA={activePkSession ? broadcastId === activePkSession.broadcastIdA : true}
+              hostAName={activePkSession?.hostAUser?.displayName || activePkSession?.hostAUser?.username || 'Host A'}
+              hostBName={activePkSession?.hostBUser?.displayName || activePkSession?.hostBUser?.username || 'Host B'}
+              hostAAvatar={activePkSession?.hostAUser?.avatarUrl}
+              hostBAvatar={activePkSession?.hostBUser?.avatarUrl}
+            />
           ) : (
-            <ImageBackground source={streamParty} style={styles.roomImage}>
-              <LinearGradient colors={['rgba(16,3,24,0.35)', 'rgba(17,5,27,0.96)']} style={StyleSheet.absoluteFillObject} />
-            </ImageBackground>
+            <LinearGradient colors={['#190826', '#0d0314']} style={[styles.roomImage, { justifyContent: 'center', alignItems: 'center' }]}>
+              <Avatar uri={broadcastDetails?.broadcaster?.avatarUrl || user?.avatarUrl} size={70} ring />
+              <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700', marginTop: 12 }}>
+                {broadcastDetails?.title || 'Live Broadcast'}
+              </Text>
+              <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 12, marginTop: 4 }}>
+                Connecting to video stream...
+              </Text>
+            </LinearGradient>
           )}
-          {/* Overlay gradient so UI is legible */}
-          <LinearGradient colors={['rgba(16,3,24,0.3)', 'transparent', 'rgba(17,5,27,0.8)']} style={StyleSheet.absoluteFillObject} pointerEvents="none" />
+          {/* Overlay gradient so UI is legible (only when not in PK battle) */}
+          {!pkSession && (
+            <LinearGradient colors={['rgba(16,3,24,0.3)', 'transparent', 'rgba(17,5,27,0.8)']} style={StyleSheet.absoluteFill} pointerEvents="none" />
+          )}
         </View>
+
+      {/* PK Battle Overlay (timer, scores, tug-of-war, contributors, victory/punishment effects) */}
+      {pkSession && (pkSession.status === 'active' || pkSession.status === 'ended') && (
+        <PKBattleOverlay
+          pkSession={pkSession}
+          topOffset={insets.top + 56}
+          ending={endingPk}
+          isBroadcaster={isBroadcaster}
+          currentBroadcastId={broadcastId}
+          palette={palette}
+          topGifters={pkTopGifters}
+          onGift={side => openGiftTray(side === 'hostA' ? pkSession.broadcastIdA : pkSession.broadcastIdB)}
+          onNewBattle={isBroadcaster ? () => { clearPkBattle(); setPkInviteSheetOpen(true); } : undefined}
+          onEndEarly={async () => {
+            if (!broadcastId || endingPkRef.current) return;
+            endingPkRef.current = true; setEndingPk(true);
+            try { await socketService.endPkEarly(broadcastId, pkSession.battleId); }
+            catch (error: any) { Alert.alert('PK Battle', error?.message || 'Could not end the battle.'); }
+            finally { endingPkRef.current = false; setEndingPk(false); }
+          }}
+          onDismissWinner={() => clearPkBattle()}
+        />
       )}
       <View style={[styles.roomTop, { paddingTop: insets.top + 8 }]}>
         <Pressable onPress={handleClose} style={styles.roomClose}>
           <Icon name="chevron-back" size={25} color="#fff" />
         </Pressable>
-        <Avatar uri={broadcastDetails?.broadcaster?.avatarUrl || avatarImages[1]} size={40} ring />
+        <Avatar uri={broadcastDetails?.broadcaster?.avatarUrl} size={40} ring />
         <View style={{ flex: 1, paddingLeft: 4 }}>
           <Text style={styles.roomHost} numberOfLines={1}>{broadcastDetails?.broadcaster?.displayName || broadcastDetails?.broadcaster?.username || channelName || 'Broadcaster'}</Text>
           <Text style={styles.roomHostMeta} numberOfLines={1}>{broadcastDetails?.title || 'Live'} • {formatDuration}</Text>
@@ -1406,6 +3333,15 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
           <Icon name="people" size={14} color="#fff" style={{ marginRight: 4 }} />
           <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>{viewerCount}</Text>
         </View>
+        {isBroadcaster && (!pkSession || pkSession.status === 'invited') && (
+          <Pressable
+            onPress={() => setPkInviteSheetOpen(true)}
+            style={[styles.roomClose, { backgroundColor: '#f43f5e', width: 'auto', paddingHorizontal: 10, borderRadius: 16, marginRight: 6 }]}
+          >
+            <Ionicons name="flame" size={15} color="#fff" style={{ marginRight: 2 }} />
+            <Text style={{ color: '#fff', fontSize: 12, fontWeight: '900' }}>PK</Text>
+          </Pressable>
+        )}
         {isBroadcaster && (
           <Pressable onPress={() => cameraRef.current?.switchCamera()} style={styles.roomClose}>
             <Icon name="camera-reverse-outline" size={21} color="#fff" />
@@ -1470,17 +3406,16 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
           );
         })}
       </View>
-      {showGift && selectedGift ? (
+      {showGift && receivedGift ? (
         <Animated.View style={[styles.giftSent, { transform: [{ scale: pulse }] }]}>
-          {selectedGift.imageUrl ? (
-            <Image source={{ uri: selectedGift.imageUrl }} style={{ width: 44, height: 44, resizeMode: 'contain' }} />
+          {receivedGift.imageUrl ? (
+            <Image source={{ uri: receivedGift.imageUrl }} style={{ width: 44, height: 44, resizeMode: 'contain' }} />
           ) : (
-            <Icon name={(selectedGift.icon || 'gift') as IconName} size={42} color={selectedGift.color || '#f423a0'} />
+            <Icon name={(receivedGift.icon || 'gift') as IconName} size={42} color={receivedGift.color || '#f423a0'} />
           )}
-          <Text style={styles.giftSentText}>{selectedGift.label || selectedGift.name || 'Gift'} sent</Text>
+          <Text style={styles.giftSentText}>{receivedGift.label || receivedGift.name || 'Gift'} sent</Text>
         </Animated.View>
       ) : null}
-      {winner ? <View style={styles.winnerOverlay}><View style={styles.confettiLayer}>{Array.from({ length: 16 }).map((_, index) => <ConfettiPiece key={index} index={index} />)}</View><Icon name="trophy" size={52} color={palette.gold} /><Text style={styles.winnerTitle}>Winner</Text><Text style={styles.winnerCopy}>{pkScores.left >= pkScores.right ? 'Saniya lieo takes the round' : 'Andrew Filder takes the round'}</Text><PillButton label="Back to room" onPress={() => { setWinner(false); if (mode === 'pk') { resetPkScores(); setSecondsLeft(124); } }} palette={palette} /></View> : null}
       {moreOpen ? <View style={[styles.moreSheet, { backgroundColor: palette.panel }]}><View style={styles.sheetHandle} /><Text style={[styles.sheetTitle, { color: palette.foreground }]}>Room options</Text>{([['flag', 'Report'], ['ban', 'Block'], ['share-social-outline', 'Share']] as const).map(([icon, label]) => <Pressable key={label} onPress={() => { setMoreOpen(false); if (label === 'Share') shareRoom(); }} style={styles.moreItem}><Icon name={icon as IconName} size={20} color={palette.primary} /><Text style={[styles.moreText, { color: palette.foreground }]}>{label}</Text><Icon name="chevron-forward" size={17} color={palette.mutedForeground} /></Pressable>)}</View> : null}
       {giftOpen ? (
         <View style={[styles.giftSheet, { backgroundColor: palette.panel }]}>
@@ -1490,14 +3425,21 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
             <Text style={[styles.coinBalance, { color: palette.gold }]}>
               <Icon name="diamond" size={13} color={palette.gold} /> {coins.toLocaleString()}
             </Text>
-            <Pressable onPress={() => setGiftOpen(false)}>
+            <Pressable disabled={giftSending} onPress={() => {
+              setGiftOpen(false);
+              if (!giftRequest.current) setGiftDestination(null);
+            }}>
               <Icon name="close" size={21} color={palette.mutedForeground} />
             </Pressable>
           </View>
+          <Text style={[styles.giftLabel, { color: palette.mutedForeground, marginTop: 0, marginBottom: 12 }]}>
+            To: {giftPending ? giftRequest.current?.recipientName : giftDestination?.recipientName || 'Loading recipient…'}
+          </Text>
           <View style={styles.giftGrid}>
             {activeGiftsList.map((gift) => (
               <Pressable
                 key={gift.id}
+                disabled={giftSending || giftPending}
                 onPress={() => setSelectedGift(gift)}
                 style={[
                   styles.giftItem,
@@ -1519,8 +3461,14 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
               </Pressable>
             ))}
           </View>
-          <Pressable onPress={sendSelectedGift} style={[styles.fullButton, { backgroundColor: palette.primary }]}>
-            <Text style={styles.fullButtonText}>Send {selectedGift?.label || selectedGift?.name || 'Gift'}</Text>
+          <Pressable
+            disabled={giftSending || (!giftPending && (!giftDestination || !selectedGift?.id))}
+            onPress={sendSelectedGift}
+            style={[styles.fullButton, { backgroundColor: palette.primary, opacity: giftSending || (!giftPending && (!giftDestination || !selectedGift?.id)) ? 0.6 : 1 }]}
+          >
+            <Text style={styles.fullButtonText}>
+              {giftSending ? 'Sending…' : giftPending ? 'Retry previous gift' : `Send ${selectedGift?.label || selectedGift?.name || 'Gift'}`}
+            </Text>
             <Icon name="paper-plane" size={16} color="#fff" />
           </Pressable>
         </View>
@@ -1530,7 +3478,7 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
             <TextInput value={chatMessage} onChangeText={setChatMessage} onSubmitEditing={sendMessage} placeholder="Type something..." placeholderTextColor="rgba(255,255,255,0.6)" style={styles.roomInputText} />
           </View>
           {!isBroadcaster && (
-            <Pressable onPress={() => setGiftOpen(true)} style={styles.roomAction}>
+            <Pressable onPress={() => openGiftTray()} style={styles.roomAction}>
               <Icon name="gift" size={24} color={palette.gold} />
             </Pressable>
           )}
@@ -1541,23 +3489,56 @@ export function LiveRoom({ palette, mode, onClose, broadcastId, channelName, isB
           )}
         </View>
       )}
+
+      {/* PK Invite Sheet for Broadcaster */}
+      {broadcastId && (
+        <PKInviteSheet
+          visible={pkInviteSheetOpen}
+          onClose={() => setPkInviteSheetOpen(false)}
+          currentBroadcastId={broadcastId}
+          palette={palette}
+          pendingInvite={outgoingPkInvite || (pkSession?.status === 'active' || pkSession?.status === 'ended'
+            ? { battleId: pkSession.battleId, status: pkSession.status }
+            : undefined)}
+        />
+      )}
+
+      {/* PK Incoming Challenge Dialog */}
+      {incomingPkInvite && (
+        <PKInviteDialog
+          invite={incomingPkInvite}
+          onExpire={() => {
+            if (useStreamStore.getState().incomingPkInvite?.battleId === incomingPkInvite.battleId) setIncomingPkInvite(null);
+          }}
+          onAccept={async () => {
+            if (broadcastId) {
+              try {
+                const response = await socketService.acceptPk(broadcastId, incomingPkInvite.battleId);
+                if (response?.status === 'started') setIncomingPkInvite(null);
+              } catch (error: any) {
+                Alert.alert('PK Battle', error?.message || 'Could not accept the invitation.');
+              }
+            }
+          }}
+          onDecline={async () => {
+            if (broadcastId) {
+              try {
+                await socketService.declinePk(broadcastId, incomingPkInvite.battleId);
+                setIncomingPkInvite(null);
+              } catch (error: any) {
+                const message = error?.message || 'Could not decline the invitation.';
+                if (/expired|no pending invitation/i.test(message)) setIncomingPkInvite(null);
+                else Alert.alert('PK Battle', message);
+              }
+            }
+          }}
+        />
+      )}
     </View>
   );
 }
 
-function MultiLiveRoom({ palette, onClose }: { palette: ThemeColors; onClose: () => void }) {
-  const seats = [avatarImages[0], avatarImages[1], '', avatarImages[2], avatarImages[3], '', avatarImages[4], avatarImages[5], ''];
-  return (
-    <View style={{ flex: 1, backgroundColor: '#1b0b32' }}><StatusBar style="light" /><View style={styles.multiTop}><Pressable onPress={onClose}><Icon name="chevron-back" size={25} color="#fff" /></Pressable><View style={{ flex: 1 }}><Text style={styles.roomHost}>The Glam</Text><Text style={styles.roomHostMeta}>ID: 235166</Text></View><View style={styles.roomViewer}><Icon name="person" size={14} color="#fff" /><Text style={styles.roomViewerText}>368</Text></View><Pressable onPress={onClose}><Icon name="close" size={24} color="#fff" /></Pressable></View><View style={styles.multiRoomBody}><View style={styles.multiCoin}><Icon name="diamond" size={16} color={palette.gold} /><Text style={styles.multiCoinText}>4836</Text></View><Text style={styles.multiRoomName}>The Glam Lounge</Text><View style={styles.seatGrid}>{seats.map((uri, index) => <View key={index} style={styles.seat}><View style={[styles.seatCircle, { backgroundColor: uri ? palette.secondary : 'rgba(255,255,255,0.12)', borderColor: uri ? palette.primary : 'transparent' }]}>{uri ? <Avatar uri={uri} size={58} /> : <Icon name={index === 5 ? 'gift' : 'add'} size={25} color={index === 5 ? palette.gold : '#c3abd4'} />}</View><Text style={styles.seatName}>{uri ? ['Emily', 'Amelia', 'Sophia', 'Camila', 'Aurora', 'Avery'][index % 6] : `${index + 1}`}</Text></View>)}</View><View style={styles.announcement}><Text style={styles.announcementText}>Room name : Welcome to join the live. Any content related to violence, gambling, illegal dealing will be banned.</Text></View><View style={styles.multiChat}><Text style={styles.multiChatName}>Victoria Adams</Text><Text style={styles.multiChatBubble}>Hey everyone, are we still meeting at 3 PM?</Text><Text style={styles.multiChatName}>Caleb Cooper</Text><Text style={styles.multiChatBubble}>Yes, that works for me. I just need to finish one quick task.</Text></View></View><View style={styles.multiBottom}><View style={styles.roomInput}><Text style={styles.roomInputText}>Type Something...</Text></View><Icon name="paper-plane" size={25} color={palette.primary} /><Icon name="game-controller" size={23} color={palette.gold} /><Icon name="gift" size={25} color={palette.primary} /></View></View>
-  );
-}
 
-function VoiceRoom({ palette, onClose }: { palette: ThemeColors; onClose: () => void }) {
-  const activeSpeaker = useStreamStore((state) => state.sentGiftCount % 3);
-  return (
-    <View style={{ flex: 1, backgroundColor: '#190a2e' }}><StatusBar style="light" /><View style={styles.voiceTop}><Pressable onPress={onClose}><Icon name="chevron-back" size={25} color="#fff" /></Pressable><View style={{ flex: 1 }}><Text style={styles.roomHost}>The Glow Room</Text><Text style={styles.roomHostMeta}>Talk, laugh, and meet new people</Text></View><Pressable><Icon name="share-social-outline" size={23} color="#fff" /></Pressable><Pressable onPress={onClose}><Icon name="close" size={24} color="#fff" /></Pressable></View><View style={styles.voiceBody}><View style={styles.voiceTopic}><Text style={styles.voiceTopicLabel}>ROOM TOPIC</Text><Text style={styles.voiceTopicText}>Soft mornings & good energy</Text></View><Animated.View style={[styles.hostSeat, { borderColor: palette.primary, transform: [{ scale: activeSpeaker === 0 ? 1.06 : 1 }] }]}><Avatar uri={avatarImages[0]} size={88} /><View style={styles.speakingDot}><Icon name="mic" size={12} color="#fff" /></View></Animated.View><Text style={styles.voiceHostLabel}>Host  ·  Saniya</Text><View style={styles.voiceSeats}>{avatarImages.slice(1, 7).map((uri, index) => <View key={uri} style={styles.voiceSeat}><Animated.View style={[styles.voiceAvatarRing, { borderColor: index === activeSpeaker - 1 ? palette.primary : 'transparent' }]}><Avatar uri={uri} size={57} /></Animated.View><Text style={styles.voiceSeatName}>{['Emily', 'Amelia', 'Sophia', 'Camila', 'Avery', 'Open seat'][index]}</Text></View>)}</View><View style={styles.voiceChat}><Text style={styles.roomChatText}>Welcome to the room · be kind and have fun.</Text><Text style={styles.roomChatText}>Alexa: This topic is so good today.</Text></View></View><View style={styles.voiceBottom}><Pressable style={styles.voiceControl}><Icon name="hand-left-outline" size={23} color="#fff" /><Text style={styles.voiceControlText}>Raise</Text></Pressable><Pressable style={styles.voiceControl}><Icon name="people-outline" size={23} color="#fff" /><Text style={styles.voiceControlText}>Guests</Text></Pressable><Pressable style={[styles.voiceMic, { backgroundColor: palette.primary }]}><Icon name="mic-off" size={24} color="#fff" /></Pressable><Pressable style={styles.voiceControl}><Icon name="gift-outline" size={23} color={palette.gold} /><Text style={styles.voiceControlText}>Gift</Text></Pressable></View></View>
-  );
-}
 
 function ConfettiPiece({ index }: { index: number }) {
   return <View style={{ width: 8, height: 8, backgroundColor: ['#ff0', '#f0f', '#0ff'][index % 3], position: 'absolute', top: Math.random() * 100, left: Math.random() * 100 }} />;
@@ -1579,6 +3560,47 @@ export default function StreamZoneApp() {
   const [activeBroadcastId, setActiveBroadcastId] = useState<string | undefined>();
   const [activeChannelName, setActiveChannelName] = useState<string | undefined>();
   const [activeConversationId, setActiveConversationId] = useState<string>('');
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [toastNotification, setToastNotification] = useState<{ title: string; message: string; type?: string; data?: any } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (user) {
+      getUnreadNotificationsCount().then(setUnreadNotifications).catch(() => {});
+    }
+
+    const showToast = (notif: any, duration = 5000) => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      setToastNotification(notif);
+      toastTimerRef.current = setTimeout(() => {
+        setToastNotification(null);
+        toastTimerRef.current = null;
+      }, duration);
+    };
+
+    const handleNewNotif = (notif: any) => {
+      setUnreadNotifications((c) => c + 1);
+      showToast(notif, 5000);
+    };
+
+    const handleAdminBroadcast = (broadcast: any) => {
+      // Do not increment personal unread notifications counter for global transient broadcasts
+      showToast({ ...broadcast, type: 'admin_broadcast' }, 6000);
+    };
+
+    socketService.on('newNotification', handleNewNotif);
+    socketService.on('adminBroadcast', handleAdminBroadcast);
+
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      socketService.off('newNotification', handleNewNotif);
+      socketService.off('adminBroadcast', handleAdminBroadcast);
+    };
+  }, [user]);
 
   const go = (next: Screen) => { setPreviousScreen(screen); setScreen(next); };
   const openRoom = (mode: RoomMode, broadcastId?: string, channelName?: string) => { 
@@ -1590,7 +3612,48 @@ export default function StreamZoneApp() {
   };
   const goBack = () => setScreen(previousScreen === 'room' || previousScreen === 'pk' || previousScreen === 'multi' || previousScreen === 'voice' ? 'home' : previousScreen);
   const selectTab = (tab: 'home' | 'rooms' | 'messages' | 'profile') => { setActiveTab(tab); setScreen(tab === 'home' ? 'home' : tab); };
-  const screenContent = screen === 'home' ? <HomeScreen palette={palette} onNavigate={go} onOpenRoom={openRoom} /> : screen === 'feed' ? <FeedScreen palette={palette} onBack={() => selectTab('home')} onOpenRoom={openRoom} /> : screen === 'messages' ? <MessagesScreen palette={palette} onOpenChat={(id) => { setActiveConversationId(id); go('chat'); }} /> : screen === 'profile' ? <ProfileScreen palette={palette} onNavigate={go} onTheme={toggleTheme} /> : screen === 'wallet' ? <WalletScreen palette={palette} onBack={goBack} onNavigate={go} /> : screen === 'income' ? <IncomeScreen palette={palette} onBack={goBack} /> : screen === 'store' ? <StoreScreen palette={palette} onBack={goBack} /> : screen === 'free' ? <FreeDiamondsScreen palette={palette} onBack={goBack} /> : screen === 'ranking' ? <RankingScreen palette={palette} onBack={goBack} /> : screen === 'auth' ? <AuthScreen palette={palette} onBack={goBack} onComplete={() => go('setup')} /> : screen === 'setup' ? <SetupScreen palette={palette} onBack={goBack} onDone={() => setScreen('home')} /> : screen === 'chat' ? <ChatScreen palette={palette} conversationId={activeConversationId} onBack={goBack} /> : <LiveRoom palette={palette} mode={roomMode} broadcastId={activeBroadcastId} channelName={activeChannelName} onClose={() => setScreen(previousScreen === 'feed' ? 'feed' : 'home')} />;
+  const screenContent =
+    screen === 'home' ? (
+      <HomeScreen palette={palette} onNavigate={go} onOpenRoom={openRoom} unreadNotifications={unreadNotifications} />
+    ) : screen === 'notifications' ? (
+      <NotificationsScreen
+        palette={palette}
+        onBack={goBack}
+        onNavigate={(target, data) => {
+          if (target === 'room' && data?.broadcastId) {
+            openRoom('room', data.broadcastId);
+          } else {
+            go(target);
+          }
+        }}
+      />
+    ) : screen === 'rooms' ? (
+      <HomeScreen palette={palette} onNavigate={go} onOpenRoom={openRoom} unreadNotifications={unreadNotifications} />
+    ) : screen === 'messages' ? (
+      <MessagesScreen palette={palette} onOpenChat={(id) => { setActiveConversationId(id); go('chat'); }} />
+    ) : screen === 'profile' ? (
+      <ProfileScreen palette={palette} onNavigate={go} onTheme={toggleTheme} />
+    ) : screen === 'wallet' ? (
+      <WalletScreen palette={palette} onBack={goBack} onNavigate={go} />
+    ) : screen === 'income' ? (
+      <IncomeScreen palette={palette} onBack={goBack} onNavigate={go} />
+    ) : screen === 'history' ? (
+      <HistoryScreen palette={palette} onBack={goBack} />
+    ) : screen === 'store' ? (
+      <StoreScreen palette={palette} onBack={goBack} />
+    ) : screen === 'free' ? (
+      <FreeDiamondsScreen palette={palette} onBack={goBack} />
+    ) : screen === 'ranking' ? (
+      <RankingScreen palette={palette} onBack={goBack} />
+    ) : screen === 'auth' ? (
+      <AuthScreen palette={palette} onBack={goBack} onComplete={() => go('setup')} />
+    ) : screen === 'setup' ? (
+      <SetupScreen palette={palette} onBack={goBack} onDone={() => setScreen('home')} />
+    ) : screen === 'chat' ? (
+      <ChatScreen palette={palette} conversationId={activeConversationId} onBack={goBack} />
+    ) : (
+      <LiveRoom palette={palette} mode={roomMode} broadcastId={activeBroadcastId} channelName={activeChannelName} onClose={() => setScreen('home')} />
+    );
   const showNav = ['home', 'rooms', 'messages', 'profile'].includes(screen);
   
   if (isInitializing) {
@@ -1609,6 +3672,81 @@ export default function StreamZoneApp() {
     <SafeAreaView style={[styles.safe, { backgroundColor: palette.background }, compact && { paddingHorizontal: 0 }]}>
       {screenContent}
       {showNav ? <BottomNav activeTab={activeTab} palette={palette} onTab={selectTab} onGoLive={() => openRoom('room')} /> : null}
+
+      {/* Realtime In-App Notification Toast */}
+      {toastNotification && (
+        <Pressable
+          onPress={() => {
+            if (toastTimerRef.current) {
+              clearTimeout(toastTimerRef.current);
+              toastTimerRef.current = null;
+            }
+            const isBroadcast = toastNotification.type === 'admin_broadcast';
+            setToastNotification(null);
+            if (!isBroadcast) {
+              go('notifications');
+            }
+          }}
+          style={{
+            position: 'absolute',
+            top: 50,
+            left: 16,
+            right: 16,
+            backgroundColor: '#1E1235',
+            borderRadius: 16,
+            borderWidth: 1.5,
+            borderColor: toastNotification.type === 'admin_broadcast' ? '#3B82F6' : '#f423a0',
+            padding: 12,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 12,
+            zIndex: 9999,
+            elevation: 10,
+            shadowColor: toastNotification.type === 'admin_broadcast' ? '#3B82F6' : '#f423a0',
+            shadowOffset: { width: 0, height: 4 },
+            shadowOpacity: 0.35,
+            shadowRadius: 8,
+          }}
+        >
+          <View
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 19,
+              backgroundColor: toastNotification.type === 'admin_broadcast' ? 'rgba(59, 130, 246, 0.2)' : 'rgba(244, 35, 160, 0.2)',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Ionicons
+              name={toastNotification.type === 'admin_broadcast' ? 'megaphone' : 'notifications'}
+              size={20}
+              color={toastNotification.type === 'admin_broadcast' ? '#3B82F6' : '#f423a0'}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
+              {toastNotification.title}
+            </Text>
+            <Text style={{ color: '#A09CB0', fontSize: 11, marginTop: 2 }} numberOfLines={2}>
+              {toastNotification.message}
+            </Text>
+          </View>
+          <Pressable
+            hitSlop={8}
+            onPress={(e) => {
+              e.stopPropagation();
+              if (toastTimerRef.current) {
+                clearTimeout(toastTimerRef.current);
+                toastTimerRef.current = null;
+              }
+              setToastNotification(null);
+            }}
+          >
+            <Ionicons name="close-circle" size={20} color="#A09CB0" />
+          </Pressable>
+        </Pressable>
+      )}
     </SafeAreaView>
   );
 }
@@ -1625,7 +3763,70 @@ const styles = StyleSheet.create({
   roundAction: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   searchBar: { height: 44, marginHorizontal: 16, marginTop: 15, borderRadius: 23, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 9 },
   searchInput: { flex: 1, fontSize: 13, paddingVertical: 0 },
-  banner: { width: 'auto', height: 140, marginHorizontal: 16, marginTop: 16, borderRadius: 19 },
+  bannerCard: {
+    marginHorizontal: 16,
+    marginTop: 16,
+    borderRadius: 20,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.15)',
+    elevation: 4,
+    shadowColor: '#ec4899',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+  },
+  bannerBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    marginBottom: 6,
+  },
+  bannerBadgeText: {
+    color: '#fff',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  bannerTitle: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '900',
+    marginBottom: 4,
+  },
+  bannerDesc: {
+    color: 'rgba(255, 255, 255, 0.85)',
+    fontSize: 11,
+    lineHeight: 15,
+    maxWidth: 210,
+  },
+  bannerBtn: {
+    borderRadius: 16,
+    overflow: 'hidden',
+    elevation: 4,
+    marginLeft: 10,
+  },
+  bannerBtnInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  bannerBtnText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  liveCardBottomStatic: {
+    marginTop: 'auto',
+  },
   chipScroll: { gap: 8, paddingHorizontal: 16, paddingVertical: 16 },
   chip: { paddingHorizontal: 16, paddingVertical: 9, borderRadius: 20 },
   chipText: { fontSize: 12, fontWeight: '600' },
@@ -1648,7 +3849,7 @@ const styles = StyleSheet.create({
   bottomNav: { position: 'absolute', bottom: 0, left: 0, right: 0, height: 78, borderTopWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingHorizontal: 9, zIndex: 20 },
   navItem: { alignItems: 'center', justifyContent: 'center', width: 62, gap: 4 },
   navLabel: { fontSize: 10, fontWeight: '600' },
-  liveButton: { width: 61, height: 61, borderRadius: 31, borderWidth: 2, padding: 5, marginTop: -20 },
+  liveButton: { width: 60, height: 60, borderRadius: 30, borderWidth: 2.5, padding: 4, marginTop: -26, elevation: 6, shadowColor: '#f423a0', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.35, shadowRadius: 8 },
   liveButtonInner: { width: '100%', height: '100%', borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
   pill: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderRadius: 22, gap: 6 },
   pillText: { fontWeight: '700' },
@@ -1692,28 +3893,315 @@ const styles = StyleSheet.create({
   videoName: { color: '#fff', fontSize: 17, fontWeight: '800' },
   videoHandle: { color: 'rgba(255,255,255,0.8)', fontSize: 11, marginTop: 3 },
   videoQuestion: { color: '#fff', fontSize: 12, marginTop: 18 },
-  profileTop: { paddingHorizontal: 16, paddingTop: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  profileIdentity: { padding: 18, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  profileName: { fontSize: 19, fontWeight: '800' },
+  profileTop: { paddingHorizontal: 16, paddingBottom: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  profileCoverWrap: {
+    height: 165,
+    width: '100%',
+    position: 'relative',
+    backgroundColor: '#18122B',
+  },
+  profileCoverImage: {
+    width: '100%',
+    height: '100%',
+  },
+  profileCoverTopGradient: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 45,
+  },
+  profileCoverBottomGradient: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 75,
+  },
+  profileCoverEditBtn: {
+    position: 'absolute',
+    bottom: 12,
+    right: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.25)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.4,
+    shadowRadius: 3,
+    elevation: 3,
+  },
+  profileCoverEditBtnText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  avatarFrameWrap: {
+    borderRadius: 50,
+    borderWidth: 3.5,
+    overflow: 'hidden',
+  },
+  profileIdentity: {
+    paddingHorizontal: 16,
+    paddingBottom: 14,
+    marginTop: -44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    zIndex: 10,
+  },
+  profileName: { fontSize: 18, fontWeight: '800' },
   profileId: { fontSize: 11, marginTop: 4 },
+  profileBio: {
+    fontSize: 11,
+    color: 'rgba(255, 255, 255, 0.55)',
+    marginTop: 5,
+    fontWeight: '500',
+  },
+  editProfileBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(244, 42, 152, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(244, 42, 152, 0.45)',
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 16,
+  },
+  editProfileBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
   levelRow: { flexDirection: 'row', gap: 6, marginTop: 8 },
   levelPill: { color: '#fff', fontSize: 10, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, fontWeight: '800' },
-  stats: { marginHorizontal: 16, borderRadius: 17, borderWidth: 1, flexDirection: 'row', paddingVertical: 15 },
-  stat: { flex: 1, alignItems: 'center', borderRightWidth: 1, borderRightColor: 'rgba(150,120,170,0.2)' },
-  statValue: { fontSize: 18, fontWeight: '800' },
-  statLabel: { fontSize: 10, marginTop: 5 },
-  diamondCard: { margin: 16, height: 88, borderRadius: 17, overflow: 'hidden', paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  avatarGlow: {
+    position: 'absolute',
+    top: -6,
+    left: -6,
+    right: -6,
+    bottom: -6,
+    borderRadius: 50,
+    backgroundColor: 'rgba(244, 42, 152, 0.28)',
+  },
+  coverPreviewContainer: { position: 'relative', marginBottom: 16 },
+  coverImagePressable: { height: 135, borderRadius: 18, overflow: 'hidden', backgroundColor: '#1b1534', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
+  coverImage: { width: '100%', height: '100%' },
+  coverPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6 },
+  coverPlaceholderText: { color: 'rgba(255,255,255,0.7)', fontSize: 12, fontWeight: '600' },
+  coverBadge: { position: 'absolute', top: 10, right: 10, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12 },
+  coverBadgeText: { color: '#fff', fontSize: 11, fontWeight: '600' },
+  stats: {
+    marginHorizontal: 16,
+    borderRadius: 18,
+    borderWidth: 1,
+    flexDirection: 'row',
+    paddingVertical: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  stat: { flex: 1, alignItems: 'center', borderRightWidth: 1, borderRightColor: 'rgba(255,255,255,0.07)' },
+  statValue: { fontSize: 20, fontWeight: '900', letterSpacing: 0.5 },
+  statLabel: { fontSize: 11, marginTop: 4, fontWeight: '600' },
+  vipWalletCard: {
+    marginHorizontal: 16,
+    marginVertical: 10,
+    borderRadius: 20,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(157, 78, 221, 0.35)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+  vipCardAccentLine: {
+    height: 2,
+    backgroundColor: 'rgba(251, 191, 36, 0.4)',
+    marginHorizontal: 24,
+    borderRadius: 1,
+  },
+  vipCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 10,
+  },
+  vipCardHeaderIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: 'rgba(251, 191, 36, 0.15)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  vipCardTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.2,
+  },
+  vipDetailsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+  },
+  vipDetailsBtnText: {
+    fontSize: 11,
+    color: 'rgba(255, 255, 255, 0.75)',
+    fontWeight: '700',
+  },
+  vipCardDivider: {
+    height: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    marginHorizontal: 16,
+  },
+  vipCardBody: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 10,
+  },
+  vipAssetCol: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: 6,
+    gap: 12,
+  },
+  vipCoinBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    overflow: 'hidden',
+    borderWidth: 1.5,
+    borderColor: 'rgba(251, 191, 36, 0.4)',
+  },
+  vipDiamondBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    overflow: 'hidden',
+    borderWidth: 1.5,
+    borderColor: 'rgba(56, 189, 248, 0.4)',
+  },
+  vipBadgeGradient: {
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  vipAssetLabel: {
+    fontSize: 10,
+    color: 'rgba(255, 255, 255, 0.65)',
+    fontWeight: '600',
+  },
+  vipCoinValue: {
+    fontSize: 17,
+    fontWeight: '900',
+    color: '#fbbf24',
+    marginTop: 1,
+  },
+  vipDiamondValue: {
+    fontSize: 17,
+    fontWeight: '900',
+    color: '#38bdf8',
+    marginTop: 1,
+  },
+  vipTopUpBtn: {
+    borderRadius: 14,
+    overflow: 'hidden',
+    shadowColor: '#f59e0b',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.35,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  vipTopUpGradient: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  vipTopUpText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#fff',
+  },
+  vipExchangeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    backgroundColor: 'rgba(56, 189, 248, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.35)',
+  },
+  vipExchangeText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#38bdf8',
+  },
+  vipVerticalDivider: {
+    width: 1,
+    height: 52,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  diamondCard: { margin: 16, minHeight: 88, borderRadius: 17, overflow: 'hidden', paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  diamondBadge: { width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(255,215,0,0.2)', alignItems: 'center', justifyContent: 'center' },
   diamondIcon: { width: 58, alignItems: 'center' },
-  diamondLabel: { color: '#fff', fontSize: 11 },
-  diamondAmount: { color: '#fff', fontSize: 24, fontWeight: '900', marginTop: 2 },
-  walletButton: { marginLeft: 'auto', backgroundColor: '#fff', borderRadius: 20, paddingHorizontal: 13, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 3 },
-  walletButtonText: { color: '#851dd3', fontSize: 11, fontWeight: '800' },
-  featureSection: { marginHorizontal: 16, marginBottom: 14, padding: 15, borderRadius: 17, borderWidth: 1 },
+  diamondLabel: { color: 'rgba(255,255,255,0.85)', fontSize: 11, fontWeight: '600' },
+  diamondAmount: { color: '#fff', fontSize: 20, fontWeight: '900', marginTop: 2 },
+  walletButton: { marginLeft: 'auto', backgroundColor: '#fff', borderRadius: 20, paddingHorizontal: 13, paddingVertical: 9, flexDirection: 'row', alignItems: 'center', gap: 3 },
+  walletButtonText: { color: '#851dd3', fontSize: 12, fontWeight: '800' },
+  featureSection: {
+    marginHorizontal: 16,
+    marginBottom: 14,
+    padding: 16,
+    borderRadius: 20,
+    borderWidth: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 4,
+  },
   featureTitle: { fontSize: 15, fontWeight: '800', marginBottom: 15 },
   featureGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 17 },
   featureItem: { width: '25%', alignItems: 'center', gap: 6 },
   featureIcon: { width: 43, height: 43, borderRadius: 13, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
-  featureLabel: { fontSize: 9, textAlign: 'center', lineHeight: 12 },
+  featureIconContainer: {
+    width: 50,
+    height: 50,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    marginBottom: 7,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.35,
+    shadowRadius: 6,
+    elevation: 4,
+  },
+  featureLabel: { fontSize: 10, textAlign: 'center', lineHeight: 14, fontWeight: '600' },
   signOut: { marginHorizontal: 16, minHeight: 48, borderRadius: 15, borderWidth: 1, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 7 },
   signOutText: { fontWeight: '700', fontSize: 13 },
   messageHeader: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
@@ -1725,47 +4213,591 @@ const styles = StyleSheet.create({
   unread: { minWidth: 21, height: 21, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   unreadText: { color: '#fff', fontSize: 11, fontWeight: '800' },
   conversationTime: { fontSize: 9 },
-  balanceCard: { minHeight: 127, borderRadius: 20, padding: 15, flexDirection: 'row', alignItems: 'center', gap: 16 },
-  balanceGem: { width: 78, alignItems: 'center' },
-  balanceLabel: { color: 'rgba(255,255,255,0.82)', fontSize: 11 },
-  balanceValue: { color: '#fff', fontSize: 32, fontWeight: '900', marginTop: 4 },
-  walletActions: { flexDirection: 'row', gap: 10, marginVertical: 14 },
-  planCard: { minHeight: 141, borderRadius: 20, padding: 17, flexDirection: 'row', alignItems: 'center', gap: 11, overflow: 'hidden', position: 'relative' },
-  bestPlan: { position: 'absolute', top: 0, left: 0, backgroundColor: '#ffd23f', paddingHorizontal: 9, paddingVertical: 5, borderBottomRightRadius: 11 },
-  bestPlanText: { fontSize: 8, color: '#5c1838', fontWeight: '900' },
-  planEyebrow: { color: '#fff', fontSize: 10 },
-  planValue: { color: '#ffd83e', fontSize: 24, fontWeight: '900', marginTop: 4 },
-  planPrice: { backgroundColor: '#ff9416', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20 },
-  planPriceText: { color: '#fff', fontWeight: '800', fontSize: 12 },
-  planFooter: { position: 'absolute', bottom: 0, left: 0, right: 0, height: 36, backgroundColor: 'rgba(255,129,13,0.95)', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 5 },
-  planFooterText: { color: '#fff', fontWeight: '800', fontSize: 12 },
-  coinGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 22 },
-  coinPackage: { width: '31.6%', minHeight: 128, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 5, overflow: 'hidden' },
-  popularTag: { position: 'absolute', top: 0, right: 0, paddingHorizontal: 5, paddingVertical: 4, borderBottomLeftRadius: 8 },
-  popularTagText: { color: '#5e1834', fontSize: 6, fontWeight: '900' },
-  coinAmount: { fontSize: 12, fontWeight: '900' },
-  coinPrice: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 15, marginTop: 3 },
-  coinPriceText: { color: '#fff', fontSize: 11, fontWeight: '800' },
-  historyItem: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 12, borderBottomWidth: 1 },
-  historyIcon: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  historyLabel: { fontSize: 12, fontWeight: '700' },
-  historyDetail: { fontSize: 10, marginTop: 4 },
-  historyAmount: { fontSize: 12, fontWeight: '800' },
-  incomeCard: { minHeight: 182, borderRadius: 20, padding: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  incomeValue: { color: '#fff', fontSize: 40, fontWeight: '900', marginVertical: 9 },
-  conversion: { backgroundColor: '#fff', borderRadius: 11, paddingHorizontal: 15, paddingVertical: 9 },
-  conversionText: { color: '#8122d2', fontWeight: '800', fontSize: 13 },
-  rCoin: { width: 82, height: 82, borderRadius: 41, borderWidth: 4, borderColor: '#d39cff', backgroundColor: '#7c29d3', alignItems: 'center', justifyContent: 'center' },
-  rCoinText: { color: '#fff', fontSize: 48, fontWeight: '900' },
-  formLabel: { fontSize: 16, fontWeight: '800', marginBottom: 12, marginTop: 25 },
-  withdrawInput: { height: 57, borderRadius: 14, borderWidth: 1, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center' },
-  withdrawText: { flex: 1, fontSize: 13 },
-  withdrawAmount: { fontSize: 20, fontWeight: '800' },
-  helperText: { fontSize: 10, textAlign: 'right', marginTop: 7 },
+  walletHeaderHistoryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.15)',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 14,
+  },
+  walletHeaderHistoryText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  vipWalletBannerCard: {
+    borderRadius: 20,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(157, 78, 221, 0.35)',
+    marginBottom: 14,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+  walletBalanceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 18,
+    paddingHorizontal: 16,
+  },
+  walletBalanceCol: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  walletColLabel: {
+    fontSize: 11,
+    color: 'rgba(255, 255, 255, 0.65)',
+    fontWeight: '600',
+  },
+  walletCoinValue: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: '#fbbf24',
+    marginTop: 2,
+  },
+  walletDiamondValue: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: '#38bdf8',
+    marginTop: 2,
+  },
+  walletVerticalDivider: {
+    width: 1,
+    height: 44,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    marginHorizontal: 12,
+  },
+  walletQuickActionsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 14,
+  },
+  walletTopUpQuickBtn: {
+    flex: 1,
+    borderRadius: 16,
+    overflow: 'hidden',
+    shadowColor: '#f59e0b',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.35,
+    shadowRadius: 5,
+    elevation: 4,
+  },
+  walletTopUpQuickGrad: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+  },
+  walletTopUpQuickText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#451a03',
+  },
+  walletIncomeQuickBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    backgroundColor: 'rgba(56, 189, 248, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.35)',
+  },
+  walletIncomeQuickText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#38bdf8',
+  },
+  megaPlanCard: {
+    borderRadius: 20,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(251, 191, 36, 0.4)',
+    marginBottom: 18,
+    position: 'relative',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+  megaPlanBadge: {
+    position: 'absolute',
+    top: 0,
+    left: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#fbbf24',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderBottomLeftRadius: 8,
+    borderBottomRightRadius: 8,
+    zIndex: 2,
+  },
+  megaPlanBadgeText: {
+    fontSize: 9,
+    fontWeight: '900',
+    color: '#451a03',
+    letterSpacing: 0.5,
+  },
+  megaPlanContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 18,
+    paddingTop: 24,
+  },
+  megaPlanIconWrap: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    overflow: 'hidden',
+  },
+  megaPlanIconGrad: {
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  megaPlanEyebrow: {
+    fontSize: 12,
+    color: 'rgba(255, 255, 255, 0.7)',
+    fontWeight: '600',
+  },
+  megaPlanValue: {
+    fontSize: 20,
+    fontWeight: '900',
+    color: '#fbbf24',
+    marginTop: 2,
+  },
+  megaPlanPricePill: {
+    backgroundColor: 'rgba(251, 191, 36, 0.15)',
+    borderWidth: 1,
+    borderColor: 'rgba(251, 191, 36, 0.4)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+  },
+  megaPlanPriceText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#fbbf24',
+  },
+  megaPlanFooter: {
+    width: '100%',
+  },
+  megaPlanFooterGrad: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(251, 191, 36, 0.2)',
+  },
+  megaPlanFooterText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#fbbf24',
+  },
+  sectionHeaderRow: {
+    marginBottom: 12,
+    marginTop: 4,
+  },
+  sectionHeaderTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  coinPackagesGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 18,
+  },
+  coinPackageCard: {
+    width: '48.4%',
+    borderRadius: 18,
+    padding: 14,
+    alignItems: 'center',
+    backgroundColor: '#18132d',
+    borderWidth: 1,
+    borderColor: 'rgba(157, 78, 221, 0.22)',
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  coinPackageCardPopular: {
+    borderColor: 'rgba(251, 191, 36, 0.5)',
+    backgroundColor: '#1e1638',
+  },
+  popularBadge: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    backgroundColor: '#fbbf24',
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderBottomLeftRadius: 10,
+  },
+  popularBadgeText: {
+    fontSize: 8,
+    fontWeight: '900',
+    color: '#451a03',
+  },
+  packageGemWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    overflow: 'hidden',
+    marginBottom: 8,
+    marginTop: 4,
+  },
+  packageGemGrad: {
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  packageCoinAmount: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: '#ffffff',
+  },
+  packageCoinSub: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: 'rgba(255, 255, 255, 0.55)',
+    marginBottom: 10,
+  },
+  packagePriceBtn: {
+    width: '100%',
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: 'rgba(168, 85, 247, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(168, 85, 247, 0.35)',
+    alignItems: 'center',
+  },
+  packagePriceBtnPopular: {
+    backgroundColor: 'rgba(251, 191, 36, 0.18)',
+    borderColor: 'rgba(251, 191, 36, 0.45)',
+  },
+  packagePriceText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#a855f7',
+  },
+  packagePriceTextPopular: {
+    color: '#fbbf24',
+  },
+  recentActivityCard: {
+    borderRadius: 20,
+    backgroundColor: '#18132d',
+    borderWidth: 1,
+    borderColor: 'rgba(157, 78, 221, 0.2)',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    marginBottom: 16,
+  },
+  recentActivityItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  recentActivityIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
+  recentActivityLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  recentActivityDetail: {
+    fontSize: 10,
+    color: 'rgba(255, 255, 255, 0.5)',
+    marginTop: 3,
+  },
+  recentActivityAmount: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  incomeVipCard: {
+    borderRadius: 20,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.35)',
+    marginBottom: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+  incomeVipBody: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 18,
+  },
+  incomeVipLabel: {
+    fontSize: 11,
+    color: 'rgba(255, 255, 255, 0.65)',
+    fontWeight: '600',
+  },
+  incomeVipValue: {
+    fontSize: 34,
+    fontWeight: '900',
+    color: '#38bdf8',
+    marginVertical: 4,
+  },
+  incomeExchangeRatePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    alignSelf: 'flex-start',
+    marginTop: 4,
+  },
+  incomeExchangeRateText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: 'rgba(255, 255, 255, 0.8)',
+  },
+  incomeGemEmblemWrap: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    overflow: 'hidden',
+    shadowColor: '#38bdf8',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.45,
+    shadowRadius: 8,
+    elevation: 6,
+    borderWidth: 1.5,
+    borderColor: 'rgba(56, 189, 248, 0.5)',
+  },
+  incomeGemEmblemGrad: {
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  convertStudioCard: {
+    borderRadius: 20,
+    backgroundColor: '#18132d',
+    borderWidth: 1,
+    borderColor: 'rgba(157, 78, 221, 0.25)',
+    padding: 18,
+    marginBottom: 18,
+  },
+  studioTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#ffffff',
+    marginBottom: 14,
+  },
+  convertInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+    paddingHorizontal: 14,
+    height: 54,
+    marginBottom: 12,
+  },
+  convertInputIconBadge: {
+    marginRight: 10,
+  },
+  convertInputField: {
+    flex: 1,
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#ffffff',
+  },
+  convertMaxBtn: {
+    backgroundColor: 'rgba(56, 189, 248, 0.15)',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.35)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
+  convertMaxBtnText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#38bdf8',
+  },
+  convertChipsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  convertChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+    alignItems: 'center',
+  },
+  convertChipActive: {
+    backgroundColor: 'rgba(168, 85, 247, 0.2)',
+    borderColor: 'rgba(168, 85, 247, 0.5)',
+  },
+  convertChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: 'rgba(255, 255, 255, 0.65)',
+  },
+  convertChipTextActive: {
+    color: '#a855f7',
+    fontWeight: '800',
+  },
+  convertPreviewBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'rgba(251, 191, 36, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(251, 191, 36, 0.25)',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 16,
+  },
+  convertPreviewLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: 'rgba(255, 255, 255, 0.8)',
+  },
+  convertPreviewValue: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#fbbf24',
+  },
+  convertPreviewCoinsUnit: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#fbbf24',
+  },
+  convertActionBtn: {
+    borderRadius: 16,
+    overflow: 'hidden',
+    marginBottom: 10,
+    shadowColor: '#a855f7',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.35,
+    shadowRadius: 6,
+    elevation: 4,
+  },
+  convertActionGrad: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 50,
+  },
+  convertActionText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#ffffff',
+  },
+  cashOutActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 48,
+    borderRadius: 16,
+    backgroundColor: 'rgba(56, 189, 248, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.25)',
+  },
+  cashOutActionText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#38bdf8',
+  },
+  incomeStatusWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 12,
+    alignSelf: 'center',
+  },
+  incomeStatusText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  faqCard: {
+    borderRadius: 20,
+    backgroundColor: '#18132d',
+    borderWidth: 1,
+    borderColor: 'rgba(157, 78, 221, 0.2)',
+    padding: 18,
+    marginBottom: 16,
+  },
+  faqTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#ffffff',
+    marginBottom: 16,
+  },
+  faqItem: {
+    flexDirection: 'row',
+    gap: 12,
+    paddingBottom: 14,
+    marginBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  faqIconBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
+  faqItemHeading: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#ffffff',
+    marginBottom: 3,
+  },
+  faqItemDesc: {
+    fontSize: 11,
+    lineHeight: 16,
+    color: 'rgba(255, 255, 255, 0.6)',
+  },
   fullButton: { height: 50, borderRadius: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 7, marginTop: 13 },
   fullButtonText: { color: '#fff', fontSize: 14, fontWeight: '800' },
   statusText: { textAlign: 'center', fontSize: 12, fontWeight: '700', marginTop: 14 },
-  explanation: { fontSize: 12, lineHeight: 20 },
   segmented: { borderRadius: 23, padding: 4, flexDirection: 'row', marginBottom: 18 },
   segment: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: 19 },
   segmentText: { fontSize: 12, fontWeight: '800' },
@@ -1840,7 +4872,7 @@ const styles = StyleSheet.create({
   chatInputRow: { minHeight: 60, borderWidth: 1, borderRadius: 18, marginHorizontal: 12, marginBottom: 8, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 10 },
   chatInput: { flex: 1, fontSize: 13, paddingHorizontal: 6 },
   sendButton: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
-  roomImage: { ...StyleSheet.absoluteFillObject },
+  roomImage: { ...StyleSheet.absoluteFill },
   roomTop: { position: 'absolute', top: 0, left: 0, right: 0, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8, zIndex: 4 },
   roomClose: { width: 34, height: 34, borderRadius: 17, backgroundColor: 'rgba(25,8,31,0.45)', alignItems: 'center', justifyContent: 'center' },
   roomHost: { color: '#fff', fontSize: 13, fontWeight: '800' },
@@ -1849,6 +4881,10 @@ const styles = StyleSheet.create({
   roomViewerText: { color: '#fff', fontSize: 11, fontWeight: '700' },
   hostOverlay: { position: 'absolute', top: 105, left: 13, right: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   hostPill: { backgroundColor: 'rgba(29,8,38,0.66)', borderRadius: 24, padding: 5, paddingRight: 13, flexDirection: 'row', alignItems: 'center', gap: 7 },
+  pkDualContainer: { position: 'absolute', top: 0, left: 0, right: 0, height: '52%', flexDirection: 'row', backgroundColor: '#000' },
+  pkDualHalf: { flex: 1, height: '100%', overflow: 'hidden', position: 'relative', backgroundColor: '#0f172a' },
+  hostNamePill: { position: 'absolute', bottom: 8, left: 8, backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, zIndex: 10 },
+  hostNamePillText: { color: '#ffffff', fontSize: 11, fontWeight: '700' },
   pkVideoRow: { position: 'absolute', top: 0, left: 0, right: 0, height: '54%', flexDirection: 'row' },
   pkImage: { width: '50%', height: '100%' },
   pkLabel: { position: 'absolute', top: 100, left: '43%', backgroundColor: 'rgba(18,5,25,0.85)', borderRadius: 10, paddingHorizontal: 8, paddingVertical: 4 },
@@ -1863,7 +4899,7 @@ const styles = StyleSheet.create({
   roomChatText: { color: 'rgba(255,255,255,0.9)', fontSize: 11, lineHeight: 16 },
   giftSent: { position: 'absolute', top: '44%', alignSelf: 'center', alignItems: 'center' },
   giftSentText: { color: '#fff', fontSize: 16, fontWeight: '900', marginTop: 6 },
-  winnerOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(85,16,128,0.93)', alignItems: 'center', justifyContent: 'center', zIndex: 8 },
+  winnerOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(85,16,128,0.93)', alignItems: 'center', justifyContent: 'center', zIndex: 8 },
   winnerTitle: { color: '#ffd35c', fontSize: 42, fontWeight: '900', marginTop: 12 },
   winnerCopy: { color: '#fff', fontSize: 14, marginBottom: 22, marginTop: 4 },
   roomBottom: { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(22,7,31,0.86)', paddingHorizontal: 12, paddingTop: 10, flexDirection: 'row', alignItems: 'center', gap: 9 },
@@ -1917,4 +4953,31 @@ const styles = StyleSheet.create({
   voiceControl: { alignItems: 'center', gap: 4 },
   voiceControlText: { color: '#d9c7e3', fontSize: 9 },
   voiceMic: { width: 49, height: 49, borderRadius: 25, alignItems: 'center', justifyContent: 'center' },
+  seeAllBtn: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  seeAllText: { color: '#f42a98', fontSize: 12, fontWeight: '700' },
+  historyRefreshBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: 'rgba(255,255,255,0.08)', alignItems: 'center', justifyContent: 'center' },
+  historySummaryRow: { flexDirection: 'row', gap: 12, marginBottom: 16 },
+  historyStatCard: { flex: 1, borderRadius: 16, padding: 14, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
+  historyStatIconWrap: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  historyStatLabel: { color: 'rgba(255,255,255,0.7)', fontSize: 11, fontWeight: '600' },
+  historyStatValue: { fontSize: 18, fontWeight: '900', marginTop: 8 },
+  historyStatSub: { color: 'rgba(255,255,255,0.4)', fontSize: 10, marginTop: 2 },
+  historyFiltersRow: { flexDirection: 'row', gap: 8, marginBottom: 16 },
+  historyFilterChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
+  historyFilterChipActive: { backgroundColor: 'rgba(244, 42, 152, 0.2)', borderColor: '#f42a98' },
+  historyFilterText: { color: 'rgba(255,255,255,0.65)', fontSize: 12, fontWeight: '600' },
+  historyFilterTextActive: { color: '#fff', fontWeight: '800' },
+  historyEmptyWrap: { paddingVertical: 60, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 },
+  historyEmptyIconCircle: { width: 72, height: 72, borderRadius: 36, backgroundColor: 'rgba(255,255,255,0.05)', alignItems: 'center', justifyContent: 'center', marginBottom: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
+  historyEmptyTitle: { color: '#fff', fontSize: 17, fontWeight: '800', marginBottom: 6 },
+  historyEmptyDesc: { color: 'rgba(255,255,255,0.5)', fontSize: 13, textAlign: 'center', lineHeight: 18 },
+  historyListWrap: { gap: 10 },
+  historyItemCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1b132e', borderRadius: 16, padding: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.07)' },
+  historyItemIcon: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  historyItemTitle: { fontSize: 14, fontWeight: '700' },
+  historyItemDate: { color: 'rgba(255,255,255,0.45)', fontSize: 11 },
+  historyStatusPill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
+  historyStatusText: { fontSize: 9, fontWeight: '800' },
+  historyItemAmount: { fontSize: 15, fontWeight: '900' },
+  historyItemUnit: { color: 'rgba(255,255,255,0.45)', fontSize: 10, marginTop: 1 },
 });

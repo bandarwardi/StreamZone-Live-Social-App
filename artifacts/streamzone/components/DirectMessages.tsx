@@ -18,13 +18,23 @@ import { useAudioPlayer, useAudioPlayerStatus, useAudioRecorder, RecordingPreset
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Icon, Avatar, Header } from './StreamZoneApp';
 import { ThemeColors } from '@/constants/colors';
-import { api, initiateCall } from '@/services/api';
+import { API_URL } from '@/services/serverUrl';
+import {
+  api,
+  initiateCall,
+  getConversationBlockStatus,
+  reportConversationUser,
+  setConversationUserBlocked,
+} from '@/services/api';
+import type { ConversationBlockStatus } from '@/services/api';
 import { useAuth } from '@/store/authStore';
 import { socketService } from '@/services/socketService';
 import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios from 'axios';
 import { useRouter } from 'expo-router';
+import { ChatGiftModal } from './chat/ChatGiftModal';
+import { ChatGiftSplash, GiftSplashData } from './chat/ChatGiftSplash';
 
 export function MessagesScreen({ palette, onOpenChat }: { palette: ThemeColors; onOpenChat: (id: string) => void }) {
   const insets = useSafeAreaInsets();
@@ -72,19 +82,23 @@ export function MessagesScreen({ palette, onOpenChat }: { palette: ThemeColors; 
           conversations.map((conv) => {
             const otherUser = conv.participants.find((p: any) => p._id !== user?._id);
             const unreadCount = conv.unreadCounts?.[user?._id || ''] || 0;
+            const lastMessage = conv.lastMessage;
+            const lastMessagePreview = lastMessage?.type === 'gift'
+              ? `Sent ${lastMessage.giftData?.name || 'a gift'} 🎁`
+              : lastMessage?.text || (lastMessage?.type ? `Sent an ${lastMessage.type}` : 'No messages yet');
             return (
               <Pressable 
                 key={conv._id} 
                 onPress={() => onOpenChat(conv._id)} 
                 style={({ pressed }) => [styles.conversation, { backgroundColor: palette.card }, pressed && styles.pressed]}
               >
-                <Avatar uri={otherUser?.avatarUrl || 'https://via.placeholder.com/150'} size={48} ring />
+                <Avatar uri={otherUser?.avatarUrl} size={48} ring />
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.conversationName, { color: palette.foreground }]}>
                     {otherUser?.displayName || otherUser?.username || 'User'} {otherUser?.isOnline && <Text style={{ color: palette.gold }}>●</Text>}
                   </Text>
                   <Text style={[styles.conversationMessage, { color: palette.mutedText }]} numberOfLines={1}>
-                    {conv.lastMessage?.text || (conv.lastMessage?.type ? `Sent an ${conv.lastMessage.type}` : 'No messages yet')}
+                    {lastMessagePreview}
                   </Text>
                 </View>
                 <View style={styles.conversationRight}>
@@ -176,7 +190,7 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(true);
   const [receiver, setReceiver] = useState<any>(null);
-  const { user } = useAuth();
+  const { user, refreshProfile } = useAuth();
   const scrollViewRef = useRef<ScrollView>(null);
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -184,6 +198,15 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [fullScreenMedia, setFullScreenMedia] = useState<{ url: string; type: 'video' | 'image' } | null>(null);
   const [calling, setCalling] = useState(false);
+  const [giftModalVisible, setGiftModalVisible] = useState(false);
+  const [activeGiftSplash, setActiveGiftSplash] = useState<GiftSplashData | null>(null);
+  const [conversationMenuVisible, setConversationMenuVisible] = useState(false);
+  const [blockStatus, setBlockStatus] = useState<ConversationBlockStatus | null>(null);
+  const [blockStatusLoading, setBlockStatusLoading] = useState(true);
+  const [blockActionLoading, setBlockActionLoading] = useState(false);
+  const [reporting, setReporting] = useState(false);
+
+  const isConversationBlocked = !!(blockStatus?.blockedByMe || blockStatus?.blockedByThem);
   
   // Audio recording
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -198,6 +221,15 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
       const otherUser = conv.participants?.find((p: any) => p._id !== user?._id);
       if (otherUser) {
         setReceiver(otherUser);
+        setBlockStatusLoading(true);
+        try {
+          setBlockStatus(await getConversationBlockStatus(otherUser._id));
+        } catch (error) {
+          console.error('Could not load conversation restrictions', error);
+          setBlockStatus(null);
+        } finally {
+          setBlockStatusLoading(false);
+        }
       }
     } catch (e) {
       console.error('Error fetching conversation', e);
@@ -236,8 +268,11 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
           const existingIdx = prev.findIndex(
             (m) =>
               m._id === msg._id ||
+              (m._requestId && m._requestId === msg.requestId) ||
+              (m.requestId && m.requestId === msg.requestId) ||
               (m._tempId && m.text && m.text === msg.text) ||
-              (m._tempId && m.mediaUrl && m.mediaUrl === msg.mediaUrl),
+              (m._tempId && m.mediaUrl && m.mediaUrl === msg.mediaUrl) ||
+              (m._tempId && m.type === 'gift' && msg.type === 'gift' && m.giftData?.name === msg.giftData?.name),
           );
           if (existingIdx !== -1) {
             const updated = [...prev];
@@ -247,6 +282,19 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
           return [...prev, msg];
         });
         setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 100);
+
+        // If incoming gift from the other participant, trigger celebratory splash!
+        const isFromOther = (msg.sender?._id || msg.sender) !== user?._id;
+        if (msg.type === 'gift' && isFromOther) {
+          setActiveGiftSplash({
+            giftName: msg.giftData?.name || 'Gift',
+            senderName: msg.sender?.displayName || msg.sender?.username || 'User',
+            senderAvatar: msg.sender?.avatarUrl,
+            giftImage: msg.giftData?.imageUrl || msg.giftData?.icon,
+            count: msg.giftData?.count || 1,
+            totalPrice: msg.giftData?.totalPrice || (msg.giftData?.price * (msg.giftData?.count || 1)),
+          });
+        }
       }
     };
     
@@ -261,6 +309,10 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
   const handleSendText = async () => {
     const text = inputText.trim();
     if (!text) return;
+    if (isConversationBlocked) {
+      Alert.alert('Messaging unavailable', blockStatus?.blockedByThem ? 'This user does not accept messages from you.' : 'Unblock this user to continue messaging.');
+      return;
+    }
     setInputText('');
 
     const tempId = `temp-${Date.now()}`;
@@ -289,7 +341,7 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
 
   const uploadFileWithXHR = async (uri: string, name: string, type: string): Promise<string> => {
     const token = await AsyncStorage.getItem('livewave-access-token');
-    const baseUrl = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3000';
+    const baseUrl = API_URL;
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `${baseUrl}/storage/upload`);
@@ -324,6 +376,10 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
   };
 
   const handlePickImage = async () => {
+    if (isConversationBlocked) {
+      Alert.alert('Messaging unavailable', 'Unblock this user to continue messaging.');
+      return;
+    }
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images', 'videos'],
       allowsEditing: false,
@@ -368,6 +424,10 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
   };
 
   const handleSendMedia = async (uri: string, type: 'audio' | 'image' | 'video') => {
+      if (isConversationBlocked) {
+        Alert.alert('Messaging unavailable', 'Unblock this user to continue messaging.');
+        return;
+      }
       setUploadingMedia(true);
       try {
         const mediaUrl = await uploadFileWithXHR(uri, `${type}.m4a`, 'audio/m4a');
@@ -449,6 +509,10 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
 
   const handleStartCall = async (type: 'voice' | 'video') => {
     if (!receiver?._id || calling) return;
+    if (isConversationBlocked) {
+      Alert.alert('Call unavailable', 'Calls are unavailable while this conversation is blocked.');
+      return;
+    }
     setCalling(true);
     try {
       const callData = await initiateCall(receiver._id, type);
@@ -462,28 +526,112 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
   };
 
   const handleSendGift = async (gift: any) => {
-    const tempId = `temp-${Date.now()}`;
-    const optimisticMsg = {
-      _id: tempId,
-      _tempId: tempId,
-      conversation: conversationId,
-      sender: user,
-      type: 'gift',
-      giftData: gift,
-      createdAt: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, optimisticMsg]);
-    setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 50);
+    if (!receiver?._id) throw new Error('Recipient is unavailable. Reopen the conversation and try again.');
+    if (isConversationBlocked) throw new Error('Gifts are unavailable while this conversation is blocked.');
+    if (!gift?.id || !gift?.requestId) throw new Error('Gift details are incomplete. Select the gift again.');
 
     try {
-      await socketService.sendDirectMessage({
+      const savedMessage = await socketService.sendDirectMessage({
         conversationId,
         type: 'gift',
-        giftData: gift,
+        giftData: {
+          id: gift.id,
+          count: gift.count,
+        },
+        requestId: gift.requestId,
       });
+      setMessages((previous) => {
+        const existingIndex = previous.findIndex((message) =>
+          message._id === savedMessage._id ||
+          (savedMessage.requestId && message.requestId === savedMessage.requestId),
+        );
+        if (existingIndex < 0) return [...previous, savedMessage];
+        const updated = [...previous];
+        updated[existingIndex] = savedMessage;
+        return updated;
+      });
+      requestAnimationFrame(() => scrollViewRef.current?.scrollToEnd({ animated: true }));
+
+      const verifiedGift = savedMessage.giftData || {};
+      setActiveGiftSplash({
+        giftName: verifiedGift.name || gift.name || 'Gift',
+        senderName: user?.displayName || user?.username || 'You',
+        senderAvatar: user?.avatarUrl,
+        giftImage: verifiedGift.imageUrl || verifiedGift.icon || gift.imageUrl,
+        count: verifiedGift.count || gift.count || 1,
+        totalPrice: verifiedGift.totalPrice || (verifiedGift.price || gift.price || 0) * (verifiedGift.count || gift.count || 1),
+      });
+      await refreshProfile();
     } catch (e) {
       console.error('Failed to send gift', e);
+      throw e;
     }
+  };
+
+  const refreshConversationBlockStatus = async () => {
+    if (!receiver?._id) return;
+    setBlockStatusLoading(true);
+    try {
+      setBlockStatus(await getConversationBlockStatus(receiver._id));
+    } catch (error) {
+      console.error('Could not load conversation restrictions', error);
+      setBlockStatus(null);
+    } finally {
+      setBlockStatusLoading(false);
+    }
+  };
+
+  const handleToggleBlock = () => {
+    if (!receiver?._id || blockActionLoading) return;
+    const shouldBlock = !blockStatus?.blockedByMe;
+    Alert.alert(
+      shouldBlock ? 'Block this user?' : 'Unblock this user?',
+      shouldBlock
+        ? 'They will not be able to message or call you, and you will not be able to send them messages or gifts.'
+        : 'You will be able to message and call each other again.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: shouldBlock ? 'Block' : 'Unblock',
+          style: shouldBlock ? 'destructive' : 'default',
+          onPress: async () => {
+            setBlockActionLoading(true);
+            try {
+              setBlockStatus(await setConversationUserBlocked(receiver._id, shouldBlock));
+              setConversationMenuVisible(false);
+              Alert.alert('Done', shouldBlock ? 'User blocked.' : 'User unblocked.');
+            } catch (error: any) {
+              Alert.alert('Could not update block', error?.response?.data?.message || error?.message || 'Please try again.');
+            } finally {
+              setBlockActionLoading(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const handleReportUser = () => {
+    if (!receiver?._id || reporting) return;
+    const reasons = ['Harassment or bullying', 'Scam or fraud', 'Inappropriate content', 'Other'];
+    Alert.alert('Report user', 'Choose the reason for your report.', [
+      { text: 'Cancel', style: 'cancel' },
+      ...reasons.map((reason) => ({
+        text: reason,
+        onPress: async () => {
+          setReporting(true);
+          try {
+            await reportConversationUser(receiver._id, reason);
+            setConversationMenuVisible(false);
+            Alert.alert('Report submitted', 'Thank you. The moderation team will review it.');
+          } catch (error: any) {
+            Alert.alert('Could not submit report', error?.response?.data?.message || error?.message || 'Please try again.');
+          } finally {
+            setReporting(false);
+          }
+        },
+      })),
+    ]);
   };
 
   return (
@@ -499,7 +647,7 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
           </Pressable>
           {receiver && (
             <Pressable style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }} onPress={() => router.push(`/user-profile/${receiver._id}`)}>
-              <Avatar uri={receiver.avatarUrl || 'https://via.placeholder.com/150'} size={36} ring />
+              <Avatar uri={receiver.avatarUrl} size={36} ring />
               <View>
                 <Text style={{ color: palette.foreground, fontSize: 16, fontWeight: '700' }}>{receiver.displayName}</Text>
                 {receiver.isOnline && <Text style={{ color: palette.success, fontSize: 12 }}>Online</Text>}
@@ -508,11 +656,14 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
           )}
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
-          <Pressable onPress={() => handleStartCall('voice')} disabled={calling} style={{ opacity: calling ? 0.5 : 1 }}>
+          <Pressable onPress={() => handleStartCall('voice')} disabled={calling || blockStatusLoading || isConversationBlocked} style={{ opacity: calling || blockStatusLoading || isConversationBlocked ? 0.5 : 1 }}>
             <Icon name="call" size={22} color={palette.primary} />
           </Pressable>
-          <Pressable onPress={() => handleStartCall('video')} disabled={calling} style={{ opacity: calling ? 0.5 : 1 }}>
+          <Pressable onPress={() => handleStartCall('video')} disabled={calling || blockStatusLoading || isConversationBlocked} style={{ opacity: calling || blockStatusLoading || isConversationBlocked ? 0.5 : 1 }}>
             <Icon name="videocam" size={22} color={palette.primary} />
+          </Pressable>
+          <Pressable onPress={() => { void refreshConversationBlockStatus(); setConversationMenuVisible(true); }} style={{ padding: 2 }} accessibilityLabel="Conversation options">
+            <Icon name="ellipsis-vertical" size={22} color={palette.foreground} />
           </Pressable>
         </View>
       </View>
@@ -530,12 +681,20 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
           messages.map((item) => {
             const isMine = item.sender?._id === user?._id || item.sender === user?._id;
             const isMedia = item.type === 'image' || item.type === 'video';
+            const isGift = item.type === 'gift';
             return (
               <View key={item._id} style={[styles.chatBubbleRow, isMine && { justifyContent: 'flex-end' }]}>
                 <View style={[
                   styles.chatBubble, 
                   { backgroundColor: isMine ? palette.primary : palette.card },
-                  isMedia && { padding: 4, borderRadius: 16 }
+                  isMedia && { padding: 4, borderRadius: 16 },
+                  isGift && {
+                    backgroundColor: isMine ? '#261238' : '#19152a',
+                    borderWidth: 1.5,
+                    borderColor: isMine ? '#F423A0' : '#FBBF24',
+                    padding: 12,
+                    minWidth: 200,
+                  }
                 ]}>
                   {item.type === 'text' && <Text style={styles.chatBubbleText}>{item.text}</Text>}
                   
@@ -566,16 +725,44 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
                     <AudioPlayer uri={item.mediaUrl} palette={palette} />
                   )}
                   
-                  {item.type === 'gift' && (
-                    <View style={{ alignItems: 'center', padding: 5 }}>
-                      <Text style={styles.chatBubbleText}>Sent {item.giftData?.name || 'a Gift'}</Text>
-                      {item.giftData?.icon ? (
-                        <Image source={{ uri: item.giftData.icon }} style={{ width: 60, height: 60, marginTop: 8 }} resizeMode="contain" />
-                      ) : (
-                        <Icon name="gift" size={40} color={palette.gold || '#FFD700'} style={{ marginTop: 8 }} />
-                      )}
-                    </View>
-                  )}
+                  {item.type === 'gift' && (() => {
+                    const gift = item.giftData || {};
+                    const count = gift.count || 1;
+                    const price = gift.totalPrice || (gift.price * count) || gift.price || 0;
+                    const giftImage = gift.imageUrl || gift.icon;
+                    return (
+                      <View style={styles.luxuryGiftBubble}>
+                        <View style={styles.giftHeaderRow}>
+                          <View style={styles.giftAuraMini}>
+                            {giftImage ? (
+                              <Image
+                                source={{ uri: giftImage }}
+                                style={styles.luxuryGiftImage}
+                                resizeMode="cover"
+                              />
+                            ) : (
+                              <Icon name="gift" size={32} color="#FBBF24" />
+                            )}
+                          </View>
+                          <View style={{ flex: 1, marginLeft: 10 }}>
+                            <Text style={styles.luxuryGiftTitle}>
+                              {isMine ? 'You sent' : `${item.sender?.displayName || 'Sent'}`}
+                            </Text>
+                            <Text style={styles.luxuryGiftName} numberOfLines={1}>
+                              {count > 1 ? `${count}x ` : ''}{gift.name || 'Gift'}
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={styles.luxuryGiftFooter}>
+                          <View style={styles.giftPriceBadge}>
+                            <Icon name="cash" size={13} color="#FBBF24" />
+                            <Text style={styles.giftPriceText}>{price.toLocaleString()} Coins</Text>
+                          </View>
+                          <Text style={styles.giftSparkleIcon}>🎁</Text>
+                        </View>
+                      </View>
+                    );
+                  })()}
                   
                   {item.type === 'call' && (() => {
                     const isVideo = item.text?.toLowerCase().includes('video') || item.callType === 'video';
@@ -617,6 +804,15 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
         )}
       </ScrollView>
 
+      {isConversationBlocked && (
+        <View style={[styles.blockedNotice, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <Icon name="lock-closed" size={17} color={palette.destructive} />
+          <Text style={[styles.blockedNoticeText, { color: palette.mutedForeground }]}>
+            {blockStatus?.blockedByMe ? 'You blocked this user. Unblock them from conversation options to message again.' : 'This user has blocked you. Messaging, calls, and gifts are unavailable.'}
+          </Text>
+        </View>
+      )}
+
       <View style={[
         styles.chatInputRow, 
         { 
@@ -643,22 +839,22 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
               placeholder="Say something..." 
               placeholderTextColor={palette.mutedForeground} 
               style={[styles.chatInput, { color: palette.foreground }]} 
+              editable={!isConversationBlocked}
             />
             {uploadingMedia ? (
               <ActivityIndicator size="small" color={palette.primary} style={{ marginRight: 15 }} />
             ) : (
               <>
-                <Pressable onPress={handlePickImage} style={{ marginRight: 10 }}>
+                <Pressable onPress={handlePickImage} disabled={isConversationBlocked} style={{ marginRight: 10, opacity: isConversationBlocked ? 0.4 : 1 }}>
                   <Icon name="image" size={24} color={palette.mutedForeground} />
                 </Pressable>
                 
                 <Pressable 
-                  onPress={() => {
-                    handleSendGift({ id: 'g1', name: 'Rose', price: 10, icon: 'https://cdn-icons-png.flaticon.com/512/869/869018.png' });
-                  }} 
-                  style={{ marginRight: 10 }}
+                  onPress={() => setGiftModalVisible(true)}
+                  disabled={isConversationBlocked}
+                  style={{ marginRight: 10, opacity: isConversationBlocked ? 0.4 : 1 }}
                 >
-                  <Icon name="gift" size={24} color={palette.mutedForeground} />
+                  <Icon name="gift" size={24} color={palette.primary} />
                 </Pressable>
               </>
             )}
@@ -667,7 +863,8 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
 
         <Pressable 
           onPress={recordingStatus === 'recording' ? stopRecordingAndSend : startRecording} 
-          style={({ pressed }) => [{ marginRight: 10, opacity: pressed ? 0.5 : 1 }, recordingStatus === 'recording' && { backgroundColor: palette.destructive, borderRadius: 20, padding: 5 }]}
+          disabled={recordingStatus !== 'recording' && isConversationBlocked}
+          style={({ pressed }) => [{ marginRight: 10, opacity: pressed || (recordingStatus !== 'recording' && isConversationBlocked) ? 0.5 : 1 }, recordingStatus === 'recording' && { backgroundColor: palette.destructive, borderRadius: 20, padding: 5 }]}
         >
           <Icon name={recordingStatus === 'recording' ? "send" : "mic"} size={24} color={recordingStatus === 'recording' ? '#fff' : palette.mutedForeground} />
         </Pressable>
@@ -675,7 +872,8 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
         {recordingStatus !== 'recording' && (
           <Pressable 
             onPress={handleSendText} 
-            style={[styles.sendButton, { backgroundColor: palette.primary }]}
+            disabled={isConversationBlocked}
+            style={[styles.sendButton, { backgroundColor: palette.primary, opacity: isConversationBlocked ? 0.45 : 1 }]}
           >
             <Icon name="paper-plane" size={17} color="#fff" />
           </Pressable>
@@ -695,6 +893,61 @@ export function ChatScreen({ palette, onBack, conversationId }: { palette: Theme
           )}
         </View>
       </Modal>
+
+      <ChatGiftModal
+        visible={giftModalVisible}
+        onClose={() => setGiftModalVisible(false)}
+        receiver={receiver}
+        onSendGift={handleSendGift}
+        palette={palette}
+      />
+
+      <Modal
+        transparent
+        visible={conversationMenuVisible}
+        animationType="slide"
+        onRequestClose={() => setConversationMenuVisible(false)}
+      >
+        <Pressable style={styles.optionsBackdrop} onPress={() => setConversationMenuVisible(false)}>
+          <Pressable style={[styles.optionsSheet, { backgroundColor: palette.card, borderColor: palette.border }]} onPress={(event) => event.stopPropagation()}>
+            <View style={styles.optionsHandle} />
+            <View style={styles.optionsHeader}>
+              <Text style={[styles.optionsTitle, { color: palette.foreground }]}>Conversation options</Text>
+              <Pressable onPress={() => setConversationMenuVisible(false)} accessibilityLabel="Close conversation options">
+                <Icon name="close" size={22} color={palette.mutedForeground} />
+              </Pressable>
+            </View>
+            <Pressable
+              style={styles.optionRow}
+              onPress={() => {
+                setConversationMenuVisible(false);
+                if (receiver?._id) router.push(`/user-profile/${receiver._id}`);
+              }}
+            >
+              <Icon name="person-circle-outline" size={21} color={palette.primary} />
+              <Text style={[styles.optionLabel, { color: palette.foreground }]}>View profile</Text>
+              <Icon name="chevron-forward" size={18} color={palette.mutedForeground} />
+            </Pressable>
+            <Pressable style={styles.optionRow} onPress={handleReportUser} disabled={reporting}>
+              {reporting ? <ActivityIndicator size="small" color={palette.primary} /> : <Icon name="flag-outline" size={20} color={palette.primary} />}
+              <Text style={[styles.optionLabel, { color: palette.foreground }]}>{reporting ? 'Submitting report…' : 'Report user'}</Text>
+              <Icon name="chevron-forward" size={18} color={palette.mutedForeground} />
+            </Pressable>
+            <Pressable style={styles.optionRow} onPress={handleToggleBlock} disabled={blockActionLoading || blockStatusLoading || !blockStatus}>
+              {blockActionLoading ? <ActivityIndicator size="small" color={palette.destructive} /> : <Icon name={blockStatus?.blockedByMe ? 'person-add-outline' : 'ban-outline'} size={20} color={palette.destructive} />}
+              <Text style={[styles.optionLabel, { color: palette.destructive }]}>
+                {blockStatusLoading ? 'Checking block status…' : blockStatus?.blockedByMe ? 'Unblock user' : 'Block user'}
+              </Text>
+              {!blockActionLoading && !blockStatusLoading && <Icon name="chevron-forward" size={18} color={palette.mutedForeground} />}
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <ChatGiftSplash
+        data={activeGiftSplash}
+        onDismiss={() => setActiveGiftSplash(null)}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -727,6 +980,15 @@ const styles = StyleSheet.create({
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.9)', justifyContent: 'center', alignItems: 'center' },
   modalClose: { position: 'absolute', top: 50, right: 20, zIndex: 10 },
   fullScreenImage: { width: '100%', height: '80%' },
+  optionsBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.62)' },
+  optionsSheet: { borderTopLeftRadius: 26, borderTopRightRadius: 26, borderTopWidth: 1, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 28 },
+  optionsHandle: { alignSelf: 'center', width: 42, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.35)', marginBottom: 18 },
+  optionsHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 10 },
+  optionsTitle: { fontSize: 18, fontWeight: '800' },
+  optionRow: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(255,255,255,0.1)' },
+  optionLabel: { flex: 1, fontSize: 15, fontWeight: '600' },
+  blockedNotice: { marginHorizontal: 12, marginBottom: 8, borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 9, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  blockedNoticeText: { flex: 1, fontSize: 12, lineHeight: 17 },
   callMessageCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -751,6 +1013,65 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.7)',
     fontSize: 11,
     marginTop: 2,
+  },
+  luxuryGiftBubble: {
+    gap: 8,
+  },
+  giftHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  giftAuraMini: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(251, 191, 36, 0.35)',
+  },
+  luxuryGiftImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 12,
+  },
+  luxuryGiftTitle: {
+    color: 'rgba(255, 255, 255, 0.7)',
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  luxuryGiftName: {
+    color: '#ffffff',
+    fontSize: 15,
+    fontWeight: '800',
+    marginTop: 2,
+  },
+  luxuryGiftFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  giftPriceBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(251, 191, 36, 0.15)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+  },
+  giftPriceText: {
+    color: '#FBBF24',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  giftSparkleIcon: {
+    fontSize: 14,
   },
 });
 

@@ -4,11 +4,18 @@
   "license": "MIT",
   "scripts": {
     "build": "npm run typecheck",
-    "typecheck": "npm --prefix artifacts/streamzone run typecheck"
+    "typecheck": "npm --prefix artifacts/streamzone run typecheck",
+    "brand:sync": "node ../scripts/set-brand.js",
+    "brand:set": "node ../scripts/set-brand.js",
+    "android": "expo run:android",
+    "ios": "expo run:ios"
   },
   "private": true,
   "dependencies": {
-    "@replit/connectors-sdk": "^0.4.1"
+    "@replit/connectors-sdk": "^0.4.1",
+    "expo": "~54.0.37",
+    "react": "19.1.0",
+    "react-native": "0.81.5"
   },
   "devDependencies": {
     "prettier": "^3.9.6",

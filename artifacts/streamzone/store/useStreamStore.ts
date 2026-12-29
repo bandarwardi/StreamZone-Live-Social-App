@@ -3,6 +3,58 @@ import { create } from 'zustand';
 type Theme = 'dark' | 'light';
 type Tab = 'home' | 'rooms' | 'messages' | 'profile';
 
+export type TopGifter = {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  totalCoins: number;
+  side: 'hostA' | 'hostB';
+};
+
+export type PkStreakMilestone = {
+  streak: number;
+  diamonds: number;
+  xp: number;
+  badge?: string | null;
+  label: string;
+};
+
+export type PkSessionData = {
+  status: 'idle' | 'invited' | 'active' | 'ended';
+  battleId?: string;
+  revision?: number;
+  broadcastIdA: string;
+  broadcastIdB: string;
+  hostAUser: any;
+  hostBUser: any;
+  scores: { hostA: number; hostB: number };
+  startedAt: string | null;
+  endsAt: string | null;
+  durationSeconds: number;
+  winnerId: string | null;
+  result: 'hostA' | 'hostB' | 'draw' | null;
+  reason?: string;
+  rewardStatus?: 'pending' | 'paid' | 'not_applicable' | null;
+  hostConnections?: Array<{ broadcastId: string; status: string; reconnectDeadline: string | null }>;
+  bonusDiamonds?: number;
+  streakMilestone?: PkStreakMilestone | null;
+  winnerNewStreak?: number;
+  topGifters?: TopGifter[];
+};
+
+export type IncomingPkInvite = {
+  battleId?: string;
+  revision?: number;
+  serverTime?: string;
+  fromBroadcast: any;
+  toBroadcast: any;
+  fromUser: any;
+  toUser: any;
+  durationSeconds: number;
+  expiresAt: string;
+};
+
 type StreamStore = {
   theme: Theme;
   activeTab: Tab;
@@ -13,6 +65,9 @@ type StreamStore = {
   likedPosts: string[];
   readConversationIds: string[];
   pkScores: { left: number; right: number };
+  pkSession: PkSessionData | null;
+  incomingPkInvite: IncomingPkInvite | null;
+  pkTopGifters: { hostA: TopGifter[]; hostB: TopGifter[] } | null;
   sentGiftCount: number;
   beautyOptions: { enabled: boolean; values: Record<string, number> };
   toggleTheme: () => void;
@@ -23,6 +78,18 @@ type StreamStore = {
   markConversationRead: (id: string) => void;
   addPkScore: (side: 'left' | 'right', amount: number) => void;
   resetPkScores: () => void;
+  setPkSession: (
+    session:
+      | PkSessionData
+      | null
+      | ((prev: PkSessionData | null) => PkSessionData | null)
+  ) => void;
+  setIncomingPkInvite: (invite: IncomingPkInvite | null) => void;
+  setPkTopGifters: (
+    gifters: { hostA: TopGifter[]; hostB: TopGifter[] } | null,
+  ) => void;
+  updatePkBattleScores: (scores: { hostA: number; hostB: number }, revision?: number) => void;
+  clearPkBattle: () => void;
   sendGift: (price: number) => boolean;
   recharge: (amount: number) => void;
   setBalances: (balances: { coins?: number; diamonds?: number }) => void;
@@ -38,7 +105,10 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
   following: [],
   likedPosts: [],
   readConversationIds: [],
-  pkScores: { left: 15000, right: 6354 },
+  pkScores: { left: 0, right: 0 },
+  pkSession: null,
+  incomingPkInvite: null,
+  pkTopGifters: null,
   sentGiftCount: 0,
   beautyOptions: {
     enabled: false,
@@ -69,7 +139,19 @@ export const useStreamStore = create<StreamStore>((set, get) => ({
     set((state) => ({
       pkScores: { ...state.pkScores, [side]: state.pkScores[side] + amount },
     })),
-  resetPkScores: () => set({ pkScores: { left: 15000, right: 6354 } }),
+  resetPkScores: () => set({ pkScores: { left: 0, right: 0 } }),
+  setPkSession: (session) =>
+    set((state) => ({
+      pkSession: typeof session === 'function' ? (session as any)(state.pkSession) : session,
+    })),
+  setIncomingPkInvite: (invite) => set({ incomingPkInvite: invite }),
+  setPkTopGifters: (pkTopGifters) => set({ pkTopGifters }),
+  updatePkBattleScores: (scores, revision) =>
+    set((state) => ({
+      pkSession: state.pkSession ? { ...state.pkSession, scores, ...(revision !== undefined ? { revision } : {}) } : null,
+      pkScores: { left: scores.hostA, right: scores.hostB },
+    })),
+  clearPkBattle: () => set({ pkSession: null, incomingPkInvite: null, pkTopGifters: null }),
   sendGift: (price) => {
     if (get().coins < price) return false;
     set((state) => ({

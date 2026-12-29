@@ -17,6 +17,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { GlobalCallListener } from '@/components/GlobalCallListener';
 import { ActiveCallBar } from '@/components/ActiveCallBar';
+import { FinancialNotificationListener } from '@/components/FinancialNotificationListener';
 
 // Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -41,8 +42,10 @@ function RootLayoutNav() {
       <Stack.Screen name="setup" />
       <Stack.Screen name="chat/[id]" />
       <Stack.Screen name="call/[id]" />
+      <Stack.Screen name="withdrawals/[id]" />
     </Stack>
     <GlobalCallListener />
+    <FinancialNotificationListener />
     </>
   );
 }

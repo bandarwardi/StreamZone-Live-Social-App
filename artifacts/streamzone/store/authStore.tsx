@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { api } from '@/services/api';
+import { API_URL } from '@/services/serverUrl';
 import { auth } from '@/services/firebase';
 import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { Platform } from 'react-native';
@@ -37,6 +38,7 @@ type AuthContextValue = {
   completeProfile: (data: any) => Promise<void>;
   updateProfile: (changes: Partial<User>) => Promise<void>;
   uploadAvatar: (uri: string) => Promise<void>;
+  uploadCover: (uri: string) => Promise<void>;
   logout: () => Promise<void>;
   deleteAccount: () => Promise<void>;
   refreshProfile: () => Promise<User | null>;
@@ -54,44 +56,68 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const setDemoLoggedIn = useStreamStore((state: any) => state.setLoggedIn);
 
   useEffect(() => {
-    if (Platform.OS !== 'web') {
+    let finished = false;
+    const finishInit = () => {
+      if (!finished) {
+        finished = true;
+        setIsInitializing(false);
+      }
+    };
+
+    // Failsafe timer: always finish initialization within 2.5 seconds max
+    const failsafe = setTimeout(finishInit, 2500);
+
+    const initAuth = async () => {
       try {
-        getGoogleSignin().configure({
-          webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-        });
-      } catch (e) {
-        console.error('GoogleSignin configure error', e);
-      }
-    }
-
-    AsyncStorage.getItem('livewave-access-token').then(async (token: string | null) => {
-      if (token) {
-        try {
-          const res = await api.get('/users/me');
-          setUser(res.data);
-          setDemoLoggedIn(true);
-          if (res.data) {
-            useStreamStore.getState().setBalances({
-              coins: res.data.coins ?? 0,
-              diamonds: res.data.diamonds ?? 0,
+        if (Platform.OS !== 'web') {
+          try {
+            getGoogleSignin().configure({
+              webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
             });
+          } catch (e) {
+            console.error('GoogleSignin configure error', e);
           }
-          socketService.connect().catch((e) => console.error('Socket connect error on startup:', e));
-
-          // Update push token
-          getFCMToken().then(pushToken => {
-            if (pushToken) api.patch('/users/push-token', { token: pushToken }).catch(() => {});
-          });
-        } catch (error) {
-          await AsyncStorage.removeItem('livewave-access-token');
-          await AsyncStorage.removeItem('livewave-refresh-token');
-          setUser(null);
-          setDemoLoggedIn(false);
-          socketService.disconnect();
         }
+
+        const token = await AsyncStorage.getItem('livewave-access-token');
+        if (token) {
+          try {
+            const res = await api.get('/users/me');
+            setUser(res.data);
+            setDemoLoggedIn(true);
+            if (res.data) {
+              useStreamStore.getState().setBalances({
+                coins: res.data.coins ?? 0,
+                diamonds: res.data.diamonds ?? 0,
+              });
+            }
+            socketService.connect().catch((e) => console.error('Socket connect error on startup:', e));
+
+            // Update push token non-blocking
+            getFCMToken().then(pushToken => {
+              if (pushToken) api.patch('/users/push-token', { token: pushToken }).catch(() => {});
+            }).catch(() => {});
+          } catch (error) {
+            await AsyncStorage.removeItem('livewave-access-token');
+            await AsyncStorage.removeItem('livewave-refresh-token');
+            setUser(null);
+            setDemoLoggedIn(false);
+            socketService.disconnect();
+          }
+        }
+      } catch (err) {
+        console.error('Auth initialization error:', err);
+      } finally {
+        clearTimeout(failsafe);
+        finishInit();
       }
-      setIsInitializing(false);
-    });
+    };
+
+    initAuth();
+
+    return () => {
+      clearTimeout(failsafe);
+    };
   }, []);
 
   const firebaseLogin = async (idToken: string) => {
@@ -154,8 +180,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const completeProfile = async (data: any) => {
-    const res = await api.put('/auth/complete-profile', data);
-    setUser(res.data);
+    const { bio, ...rest } = data;
+    try {
+      const res = await api.put('/auth/complete-profile', data);
+      let updatedUser = res.data;
+      if (bio !== undefined && !res.data?.bio) {
+        try {
+          const patchRes = await api.patch('/users/me', { bio });
+          updatedUser = patchRes.data;
+        } catch {
+          // ignore patch error
+        }
+      }
+      setUser(updatedUser);
+    } catch (err: any) {
+      const msg = err.response?.data?.message;
+      const isBioError = typeof msg === 'string' 
+        ? msg.includes('bio') 
+        : Array.isArray(msg) && msg.some((m: any) => typeof m === 'string' && m.includes('bio'));
+
+      if (isBioError) {
+        const res = await api.put('/auth/complete-profile', rest);
+        let updatedUser = res.data;
+        if (bio !== undefined) {
+          try {
+            const patchRes = await api.patch('/users/me', { bio });
+            updatedUser = patchRes.data;
+          } catch (patchErr) {
+            console.warn('Failed to patch bio', patchErr);
+          }
+        }
+        setUser(updatedUser);
+      } else {
+        throw err;
+      }
+    }
   };
 
   const updateProfile = async (changes: Partial<User>) => {
@@ -168,23 +227,86 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const uploadAvatar = async (uri: string) => {
-    try {
-      const formData = new FormData();
-      formData.append('file', {
-        uri,
-        name: 'avatar.jpg',
-        type: 'image/jpeg',
-      } as any);
+  const uploadAvatar = async (uri: string): Promise<void> => {
+    return new Promise(async (resolve) => {
+      try {
+        const token = await AsyncStorage.getItem('livewave-access-token');
+        const xhr = new XMLHttpRequest();
+        const apiUrl = API_URL;
+        xhr.open('POST', `${apiUrl}/users/me/avatar`);
+        if (token) {
+          xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        }
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              const data = JSON.parse(xhr.responseText);
+              setUser(data);
+              resolve();
+            } catch (e) {
+              setUser((prev) => prev ? { ...prev, avatarUrl: uri } : null);
+              resolve();
+            }
+          } else {
+            console.warn(`Avatar upload status HTTP ${xhr.status}, falling back to local uri`);
+            setUser((prev) => prev ? { ...prev, avatarUrl: uri } : null);
+            resolve();
+          }
+        };
+        xhr.onerror = () => {
+          console.warn('Network error during avatar upload, falling back to local uri');
+          setUser((prev) => prev ? { ...prev, avatarUrl: uri } : null);
+          resolve();
+        };
+        const form = new FormData();
+        form.append('file', { uri, name: 'avatar.jpg', type: 'image/jpeg' } as any);
+        xhr.send(form);
+      } catch (e) {
+        setUser((prev) => prev ? { ...prev, avatarUrl: uri } : null);
+        resolve();
+      }
+    });
+  };
 
-      const res = await api.post('/users/me/avatar', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      setUser(res.data);
-    } catch (error) {
-      console.error('Failed to upload avatar', error);
-      throw error;
-    }
+  const uploadCover = async (uri: string): Promise<void> => {
+    return new Promise(async (resolve) => {
+      try {
+        const token = await AsyncStorage.getItem('livewave-access-token');
+        const xhr = new XMLHttpRequest();
+        const apiUrl = API_URL;
+        xhr.open('POST', `${apiUrl}/users/me/cover`);
+        if (token) {
+          xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        }
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              const data = JSON.parse(xhr.responseText);
+              setUser(data);
+              resolve();
+            } catch (e) {
+              setUser((prev) => prev ? { ...prev, coverUrl: uri } : null);
+              resolve();
+            }
+          } else {
+            console.warn(`Cover upload status HTTP ${xhr.status}, falling back to local uri`);
+            setUser((prev) => prev ? { ...prev, coverUrl: uri } : null);
+            resolve();
+          }
+        };
+        xhr.onerror = () => {
+          console.warn('Network error during cover upload, falling back to local uri');
+          setUser((prev) => prev ? { ...prev, coverUrl: uri } : null);
+          resolve();
+        };
+        const form = new FormData();
+        form.append('file', { uri, name: 'cover.jpg', type: 'image/jpeg' } as any);
+        xhr.send(form);
+      } catch (e) {
+        setUser((prev) => prev ? { ...prev, coverUrl: uri } : null);
+        resolve();
+      }
+    });
   };
 
   const linkGoogle = async () => {
@@ -290,6 +412,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  useEffect(() => {
+    const currentUserId = user?._id;
+    if (!currentUserId) return;
+    let active = true;
+    const handleWalletChanged = async (event: { userId?: string }) => {
+      if (!active || event?.userId !== currentUserId) return;
+      try {
+        const response = await api.get('/users/me');
+        if (!active || String(response.data?._id) !== currentUserId) return;
+        setUser(response.data);
+        useStreamStore.getState().setBalances({
+          coins: response.data.coins ?? 0,
+          diamonds: response.data.diamonds ?? 0,
+        });
+      } catch (error) {
+        console.warn('Failed to synchronize wallet after a financial update', error);
+      }
+    };
+    socketService.on('walletChanged', handleWalletChanged);
+    return () => {
+      active = false;
+      socketService.off('walletChanged', handleWalletChanged);
+    };
+  }, [user?._id]);
+
   const value = useMemo(
     () => ({
       user,
@@ -301,6 +448,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       completeProfile,
       updateProfile,
       uploadAvatar,
+      uploadCover,
       logout,
       deleteAccount,
       refreshProfile,

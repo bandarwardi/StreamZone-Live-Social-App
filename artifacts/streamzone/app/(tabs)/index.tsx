@@ -23,7 +23,7 @@ export default function HomeRoute() {
             params: { mode: 'room', broadcastId: active._id, channelName: active.channelName, isBroadcaster: 'true' } 
           });
         } else if (savedId) {
-          Alert.alert('Broadcast Ended', 'تم إيقاف البث لعدم النشاط');
+          Alert.alert('Broadcast Ended', 'The broadcast was stopped due to inactivity');
           await AsyncStorage.removeItem('active-broadcast');
         }
       } catch (err) {
@@ -33,6 +33,7 @@ export default function HomeRoute() {
     checkActiveBroadcast();
   }, [router]);
 
-  const goRoom = (mode: 'room' | 'pk' | 'multi' | 'voice') => router.push({ pathname: '/room/[mode]', params: { mode } });
+  const goRoom = (mode: 'room' | 'pk' | 'multi' | 'voice', broadcastId?: string, channelName?: string) =>
+    router.push({ pathname: '/room/[mode]', params: { mode, ...(broadcastId ? { broadcastId } : {}), ...(channelName ? { channelName } : {}) } });
   return <><DiscoverScreen palette={colors.dark} onNavigate={(screen: string) => router.push(`/${screen}` as never)} onOpenRoom={goRoom} /><BottomNav activeTab={activeTab} palette={colors.dark} onTab={(tab) => router.replace(`/(tabs)/${tab === 'home' ? '' : tab}` as never)} onGoLive={() => router.push('/go-live')} /></>;
 }

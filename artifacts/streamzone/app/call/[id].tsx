@@ -25,6 +25,7 @@ export default function CallRoute() {
   const cameraRef = useRef<AgoraVideoViewRef>(null);
   const [muted, setMuted] = useState(false);
   const [videoDisabled, setVideoDisabled] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(true);
 
   // Ringtone playback during ringing
   const ringtonePlayer = useAudioPlayer(require('@/assets/sounds/ringing.wav'));
@@ -156,8 +157,15 @@ export default function CallRoute() {
   };
 
   const toggleMute = () => {
-    setMuted(!muted);
-    cameraRef.current?.toggleMic();
+    const next = !muted;
+    setMuted(next);
+    cameraRef.current?.muteAudio(next);
+  };
+
+  const toggleSpeaker = () => {
+    const next = !speakerOn;
+    setSpeakerOn(next);
+    cameraRef.current?.setSpeakerphone(next);
   };
 
   const toggleVideo = () => {
@@ -181,7 +189,7 @@ export default function CallRoute() {
           )}
 
           <View style={[styles.callerInfo, { paddingTop: insets.top + 60 }]}>
-            <Avatar uri={otherUser?.avatarUrl || 'https://via.placeholder.com/150'} size={120} ring />
+            <Avatar uri={otherUser?.avatarUrl} size={120} ring />
             <Text style={styles.callerName}>{otherUser?.displayName || otherUser?.username || 'Connecting...'}</Text>
             <View style={styles.statusBadge}>
               <View style={styles.pulsingDot} />
@@ -207,18 +215,20 @@ export default function CallRoute() {
         </View>
       ) : status === 'active' && agoraToken ? (
         <View style={styles.activeContainer}>
-          {isVideoCall ? (
-            <AgoraVideoView 
-              ref={cameraRef}
-              channelName={agoraToken.channelName} 
-              token={agoraToken.token} 
-              uid={agoraToken.uid} 
-              role="publisher"
-            />
-          ) : (
+          {/* Always mount AgoraVideoView with audioOnly={!isVideoCall} so Agora RTC engine connects and transmits voice */}
+          <AgoraVideoView 
+            ref={cameraRef}
+            channelName={agoraToken.channelName} 
+            token={agoraToken.token} 
+            uid={agoraToken.uid} 
+            role="publisher"
+            audioOnly={!isVideoCall}
+          />
+
+          {!isVideoCall && (
             // Voice call elegant audio interface
             <View style={styles.voiceActiveView}>
-              <Avatar uri={otherUser?.avatarUrl || 'https://via.placeholder.com/150'} size={140} ring />
+              <Avatar uri={otherUser?.avatarUrl} size={140} ring />
               <Text style={[styles.callerName, { marginTop: 24 }]}>{otherUser?.displayName || otherUser?.username || 'User'}</Text>
               <Text style={styles.connectedText}>Connected</Text>
             </View>
@@ -238,6 +248,14 @@ export default function CallRoute() {
             
             {/* Bottom Call Controls */}
             <View style={[styles.bottomControls, { paddingBottom: insets.bottom + 25 }]}>
+              {/* Speaker Toggle Button */}
+              <Pressable 
+                style={[styles.controlBtn, speakerOn && styles.controlBtnActive]} 
+                onPress={toggleSpeaker}
+              >
+                <Icon name={speakerOn ? "volume-high" : "volume-mute"} size={24} color="#fff" />
+              </Pressable>
+
               {isVideoCall && (
                 <Pressable style={styles.controlBtn} onPress={() => cameraRef.current?.switchCamera()}>
                   <Icon name="camera-reverse" size={24} color="#fff" />
@@ -263,7 +281,7 @@ export default function CallRoute() {
       ) : (
         <View style={styles.ringingContainer}>
           <View style={[styles.callerInfo, { paddingTop: insets.top + 100 }]}>
-            <Avatar uri={otherUser?.avatarUrl || 'https://via.placeholder.com/150'} size={100} ring />
+            <Avatar uri={otherUser?.avatarUrl} size={100} ring />
             <Text style={[styles.statusText, { marginTop: 24, fontSize: 18 }]}>Connecting call...</Text>
           </View>
           <View style={[styles.bottomControls, { paddingBottom: insets.bottom + 30 }]}>

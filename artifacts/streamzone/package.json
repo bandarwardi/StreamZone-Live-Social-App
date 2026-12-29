@@ -10,7 +10,9 @@
     "serve": "node server/serve.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "android": "node --max-old-space-size=8192 node_modules/expo/bin/cli run:android",
-    "ios": "node --max-old-space-size=8192 node_modules/expo/bin/cli run:ios"
+    "ios": "node --max-old-space-size=8192 node_modules/expo/bin/cli run:ios",
+    "brand:sync": "node ../../../scripts/set-brand.js",
+    "brand:set": "node ../../../scripts/set-brand.js"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

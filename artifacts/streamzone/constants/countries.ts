@@ -1,0 +1,101 @@
+export interface CountryItem {
+  code: string;
+  name: string;
+  nameAr?: string;
+  callingCode: string;
+  flag: string;
+}
+
+export const POPULAR_COUNTRY_CODES = [
+  'SA', 'AE', 'KW', 'QA', 'BH', 'OM', 'EG', 'JO', 'IQ', 'MA', 'DZ', 'TN', 'LB', 'YE', 'US', 'GB', 'IN', 'PK', 'TR'
+];
+
+export const COUNTRIES: CountryItem[] = [
+  // Middle East & North Africa (Top priority)
+  { code: 'SA', name: 'Saudi Arabia', callingCode: '966', flag: '🇸🇦' },
+  { code: 'AE', name: 'United Arab Emirates', callingCode: '971', flag: '🇦🇪' },
+  { code: 'EG', name: 'Egypt', callingCode: '20', flag: '🇪🇬' },
+  { code: 'KW', name: 'Kuwait', callingCode: '965', flag: '🇰🇼' },
+  { code: 'QA', name: 'Qatar', callingCode: '974', flag: '🇶🇦' },
+  { code: 'BH', name: 'Bahrain', callingCode: '973', flag: '🇧🇭' },
+  { code: 'OM', name: 'Oman', callingCode: '968', flag: '🇴🇲' },
+  { code: 'JO', name: 'Jordan', callingCode: '962', flag: '🇯🇴' },
+  { code: 'IQ', name: 'Iraq', callingCode: '964', flag: '🇮🇶' },
+  { code: 'MA', name: 'Morocco', callingCode: '212', flag: '🇲🇦' },
+  { code: 'DZ', name: 'Algeria', callingCode: '213', flag: '🇩🇿' },
+  { code: 'TN', name: 'Tunisia', callingCode: '216', flag: '🇹🇳' },
+  { code: 'LB', name: 'Lebanon', callingCode: '961', flag: '🇱🇧' },
+  { code: 'YE', name: 'Yemen', callingCode: '967', flag: '🇾🇪' },
+  { code: 'SY', name: 'Syria', callingCode: '963', flag: '🇸🇾' },
+  { code: 'PS', name: 'Palestine', callingCode: '970', flag: '🇵🇸' },
+  { code: 'SD', name: 'Sudan', callingCode: '249', flag: '🇸🇩' },
+  { code: 'LY', name: 'Libya', callingCode: '218', flag: '🇱🇾' },
+  { code: 'MR', name: 'Mauritania', callingCode: '222', flag: '🇲🇷' },
+  { code: 'SO', name: 'Somalia', callingCode: '252', flag: '🇸🇴' },
+
+  // Global major countries
+  { code: 'US', name: 'United States', callingCode: '1', flag: '🇺🇸' },
+  { code: 'GB', name: 'United Kingdom', callingCode: '44', flag: '🇬🇧' },
+  { code: 'CA', name: 'Canada', callingCode: '1', flag: '🇨🇦' },
+  { code: 'TR', name: 'Turkey', callingCode: '90', flag: '🇹🇷' },
+  { code: 'IN', name: 'India', callingCode: '91', flag: '🇮🇳' },
+  { code: 'PK', name: 'Pakistan', callingCode: '92', flag: '🇵🇰' },
+  { code: 'BD', name: 'Bangladesh', callingCode: '880', flag: '🇧🇩' },
+  { code: 'PH', name: 'Philippines', callingCode: '63', flag: '🇵🇭' },
+  { code: 'ID', name: 'Indonesia', callingCode: '62', flag: '🇮🇩' },
+  { code: 'MY', name: 'Malaysia', callingCode: '60', flag: '🇲🇾' },
+  { code: 'DE', name: 'Germany', callingCode: '49', flag: '🇩🇪' },
+  { code: 'FR', name: 'France', callingCode: '33', flag: '🇫🇷' },
+  { code: 'IT', name: 'Italy', callingCode: '39', flag: '🇮🇹' },
+  { code: 'ES', name: 'Spain', callingCode: '34', flag: '🇪🇸' },
+  { code: 'NL', name: 'Netherlands', callingCode: '31', flag: '🇳🇱' },
+  { code: 'SE', name: 'Sweden', callingCode: '46', flag: '🇸🇪' },
+  { code: 'CH', name: 'Switzerland', callingCode: '41', flag: '🇨🇭' },
+  { code: 'BE', name: 'Belgium', callingCode: '32', flag: '🇧🇪' },
+  { code: 'AT', name: 'Austria', callingCode: '43', flag: '🇦🇹' },
+  { code: 'RU', name: 'Russia', callingCode: '7', flag: '🇷🇺' },
+  { code: 'CN', name: 'China', callingCode: '86', flag: '🇨🇳' },
+  { code: 'JP', name: 'Japan', callingCode: '81', flag: '🇯🇵' },
+  { code: 'KR', name: 'South Korea', callingCode: '82', flag: '🇰🇷' },
+  { code: 'AU', name: 'Australia', callingCode: '61', flag: '🇦🇺' },
+  { code: 'NZ', name: 'New Zealand', callingCode: '64', flag: '🇳🇿' },
+  { code: 'BR', name: 'Brazil', callingCode: '55', flag: '🇧🇷' },
+  { code: 'MX', name: 'Mexico', callingCode: '52', flag: '🇲🇽' },
+  { code: 'AR', name: 'Argentina', callingCode: '54', flag: '🇦🇷' },
+  { code: 'ZA', name: 'South Africa', callingCode: '27', flag: '🇿🇦' },
+  { code: 'NG', name: 'Nigeria', callingCode: '234', flag: '🇳🇬' },
+  { code: 'KE', name: 'Kenya', callingCode: '254', flag: '🇰🇪' },
+  { code: 'GH', name: 'Ghana', callingCode: '233', flag: '🇬🇭' },
+  { code: 'ET', name: 'Ethiopia', callingCode: '251', flag: '🇪🇹' },
+  { code: 'AF', name: 'Afghanistan', callingCode: '93', flag: '🇦🇫' },
+  { code: 'AL', name: 'Albania', callingCode: '355', flag: '🇦🇱' },
+  { code: 'AM', name: 'Armenia', callingCode: '374', flag: '🇦🇲' },
+  { code: 'AZ', name: 'Azerbaijan', callingCode: '994', flag: '🇦🇿' },
+  { code: 'BA', name: 'Bosnia and Herzegovina', callingCode: '387', flag: '🇧🇦' },
+  { code: 'BG', name: 'Bulgaria', callingCode: '359', flag: '🇧🇬' },
+  { code: 'CL', name: 'Chile', callingCode: '56', flag: '🇨🇱' },
+  { code: 'CO', name: 'Colombia', callingCode: '57', flag: '🇨🇴' },
+  { code: 'CY', name: 'Cyprus', callingCode: '357', flag: '🇨🇾' },
+  { code: 'CZ', name: 'Czech Republic', callingCode: '420', flag: '🇨🇿' },
+  { code: 'DK', name: 'Denmark', callingCode: '45', flag: '🇩🇰' },
+  { code: 'FI', name: 'Finland', callingCode: '358', flag: '🇫🇮' },
+  { code: 'GE', name: 'Georgia', callingCode: '995', flag: '🇬🇪' },
+  { code: 'GR', name: 'Greece', callingCode: '30', flag: '🇬🇷' },
+  { code: 'HU', name: 'Hungary', callingCode: '36', flag: '🇭🇺' },
+  { code: 'IE', name: 'Ireland', callingCode: '353', flag: '🇮🇪' },
+  { code: 'IR', name: 'Iran', callingCode: '98', flag: '🇮🇷' },
+  { code: 'IS', name: 'Iceland', callingCode: '354', flag: '🇮🇸' },
+  { code: 'KZ', name: 'Kazakhstan', callingCode: '7', flag: '🇰🇿' },
+  { code: 'NO', name: 'Norway', callingCode: '47', flag: '🇳🇴' },
+  { code: 'PL', name: 'Poland', callingCode: '48', flag: '🇵🇱' },
+  { code: 'PT', name: 'Portugal', callingCode: '351', flag: '🇵🇹' },
+  { code: 'RO', name: 'Romania', callingCode: '40', flag: '🇷🇴' },
+  { code: 'RS', name: 'Serbia', callingCode: '381', flag: '🇷🇸' },
+  { code: 'SG', name: 'Singapore', callingCode: '65', flag: '🇸🇬' },
+  { code: 'TH', name: 'Thailand', callingCode: '66', flag: '🇹🇭' },
+  { code: 'UA', name: 'Ukraine', callingCode: '380', flag: '🇺🇦' },
+  { code: 'UZ', name: 'Uzbekistan', callingCode: '998', flag: '🇺🇿' },
+  { code: 'VN', name: 'Vietnam', callingCode: '84', flag: '🇻🇳' },
+];
+
+export const DEFAULT_COUNTRY: CountryItem = COUNTRIES[0]; // Saudi Arabia

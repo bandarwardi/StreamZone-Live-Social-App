@@ -34,7 +34,7 @@ export function IncomingCallOverlay({ call, onAccept, onReject }: Props) {
       style={[styles.container, { top: Math.max(insets.top, 10) }]}
     >
       <View style={styles.card}>
-        <Avatar uri={call.caller.avatarUrl || 'https://i.pravatar.cc/150?u=' + call.caller._id} size={50} ring />
+        <Avatar uri={call.caller.avatarUrl} size={50} ring />
         <View style={styles.info}>
           <Text style={styles.name}>{call.caller.displayName || call.caller.username}</Text>
           <Text style={styles.type}>Incoming {call.type} call...</Text>

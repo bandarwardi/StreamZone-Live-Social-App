@@ -1,27 +1,28 @@
 import React, { useState } from 'react';
-import { View, StyleSheet, ScrollView, Text, Pressable, TextInput } from 'react-native';
+import { View, StyleSheet, ScrollView, Text, Pressable, TextInput, Image, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '@/store/authStore';
 import colors from '@/constants/colors';
 import { Header, Avatar, Icon } from '@/components/StreamZoneApp';
-import { avatarImages } from '@/mock-data';
 import * as ImagePicker from 'expo-image-picker';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { Platform } from 'react-native';
 
 export default function SetupRoute() {
   const router = useRouter();
   const palette = colors.dark;
-  const { user, completeProfile, uploadAvatar } = useAuth();
+  const { user, completeProfile, uploadAvatar, uploadCover } = useAuth();
   
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [username, setUsername] = useState(user?.username || '');
+  const [bio, setBio] = useState(user?.bio || '');
   const [gender, setGender] = useState(user?.gender || 'Woman');
   const [date, setDate] = useState(() => {
     return user?.birthdate ? new Date(user.birthdate) : new Date('2000-01-01T00:00:00');
   });
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
+  const [coverUri, setCoverUri] = useState<string | null>(user?.coverUrl || null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -45,11 +46,24 @@ export default function SetupRoute() {
       mediaTypes: ['images'],
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.5,
+      quality: 0.6,
     });
 
     if (!result.canceled) {
       setAvatarUri(result.assets[0].uri);
+    }
+  };
+
+  const pickCoverImage = async () => {
+    let result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [16, 8],
+      quality: 0.7,
+    });
+
+    if (!result.canceled) {
+      setCoverUri(result.assets[0].uri);
     }
   };
 
@@ -66,6 +80,10 @@ export default function SetupRoute() {
       setLoading(true);
       setError('');
       
+      if (coverUri && coverUri !== user?.coverUrl) {
+        await uploadCover(coverUri);
+      }
+
       if (avatarUri) {
         await uploadAvatar(avatarUri);
       }
@@ -76,8 +94,9 @@ export default function SetupRoute() {
         displayName,
         gender,
         birthdate: birthdateStr,
+        bio,
       });
-      router.replace('/(tabs)');
+      router.replace('/(tabs)/profile');
     } catch (err: any) {
       console.error(err);
       let errorMessage = 'Failed to complete profile';
@@ -96,17 +115,35 @@ export default function SetupRoute() {
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <Header title="Profile setup" palette={palette} />
-      <ScrollView contentContainerStyle={{ padding: 22, paddingBottom: 40 }}>
+      <Header title="Edit Profile" palette={palette} onBack={() => router.back()} />
+      <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
         <Text style={[styles.setupEyebrow, { color: palette.primary }]}>MAKE IT YOURS</Text>
-        <Text style={[styles.setupTitle, { color: palette.foreground }]}>Tell the room who you are.</Text>
-        <Text style={[styles.authCopy, { color: palette.mutedText }]}>You can change these details any time from your profile.</Text>
+        <Text style={[styles.setupTitle, { color: palette.foreground }]}>Customize your profile.</Text>
+        <Text style={[styles.authCopy, { color: palette.mutedText }]}>Update your cover banner, avatar, and personal details.</Text>
         
-        <View style={styles.setupAvatar}>
-          <Avatar uri={avatarUri || user?.avatarUrl || avatarImages[0]} size={94} ring />
-          <Pressable onPress={pickImage} style={[styles.cameraButton, { backgroundColor: palette.primary }]}>
-            <Icon name="camera" size={16} color="#fff" />
+        {/* Cover Photo & Avatar Preview */}
+        <View style={styles.coverPreviewContainer}>
+          <Pressable onPress={pickCoverImage} style={styles.coverImagePressable}>
+            {coverUri || user?.coverUrl ? (
+              <Image source={{ uri: coverUri || user?.coverUrl }} style={styles.coverImage} />
+            ) : (
+              <LinearGradient colors={['#251b44', '#15102c']} style={styles.coverPlaceholder}>
+                <Icon name="image-outline" size={30} color="rgba(255,255,255,0.6)" />
+                <Text style={styles.coverPlaceholderText}>Tap to add Cover Photo</Text>
+              </LinearGradient>
+            )}
+            <View style={styles.coverBadge}>
+              <Icon name="camera" size={13} color="#fff" />
+              <Text style={styles.coverBadgeText}>Change Cover</Text>
+            </View>
           </Pressable>
+
+          <View style={styles.setupAvatar}>
+            <Avatar uri={avatarUri || user?.avatarUrl} size={88} ring />
+            <Pressable onPress={pickImage} style={[styles.cameraButton, { backgroundColor: palette.primary }]}>
+              <Icon name="camera" size={15} color="#fff" />
+            </Pressable>
+          </View>
         </View>
 
         {error ? <Text style={{ color: palette.destructive, marginBottom: 16 }}>{error}</Text> : null}
@@ -132,6 +169,18 @@ export default function SetupRoute() {
             value={displayName} 
             onChangeText={setDisplayName} 
             placeholder="Your display name" 
+            placeholderTextColor={palette.mutedForeground} 
+            style={[styles.authInputText, { color: palette.foreground }]} 
+          />
+        </View>
+
+        <Text style={[styles.inputLabel, { color: palette.foreground }]}>Bio / Status</Text>
+        <View style={[styles.authInput, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <Icon name="create-outline" size={18} color={palette.mutedForeground} />
+          <TextInput 
+            value={bio} 
+            onChangeText={setBio} 
+            placeholder="Write a brief bio..." 
             placeholderTextColor={palette.mutedForeground} 
             style={[styles.authInputText, { color: palette.foreground }]} 
           />
@@ -186,17 +235,24 @@ export default function SetupRoute() {
 }
 
 const styles = StyleSheet.create({
-  setupEyebrow: { fontSize: 13, fontFamily: 'Inter_700Bold', letterSpacing: 1.5, marginBottom: 8, marginTop: 12 },
-  setupTitle: { fontSize: 28, fontFamily: 'Inter_700Bold', marginBottom: 12 },
-  authCopy: { fontSize: 16, fontFamily: 'Inter_400Regular', lineHeight: 24, marginBottom: 16 },
-  setupAvatar: { alignSelf: 'center', marginVertical: 16, position: 'relative' },
-  cameraButton: { position: 'absolute', bottom: 0, right: 0, width: 32, height: 32, borderRadius: 16, justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#fff' },
-  inputLabel: { fontSize: 14, fontFamily: 'Inter_600SemiBold', marginBottom: 12, marginTop: 16 },
-  authInput: { flexDirection: 'row', alignItems: 'center', height: 56, borderRadius: 16, borderWidth: 1, paddingHorizontal: 16, marginBottom: 16 },
-  authInputText: { flex: 1, marginLeft: 12, fontSize: 16, fontFamily: 'Inter_500Medium' },
+  setupEyebrow: { fontSize: 13, fontFamily: 'Inter_700Bold', letterSpacing: 1.5, marginBottom: 8, marginTop: 4 },
+  setupTitle: { fontSize: 24, fontFamily: 'Inter_700Bold', marginBottom: 6 },
+  authCopy: { fontSize: 13, fontFamily: 'Inter_400Regular', lineHeight: 19, marginBottom: 16 },
+  coverPreviewContainer: { position: 'relative', marginBottom: 16 },
+  coverImagePressable: { height: 135, borderRadius: 18, overflow: 'hidden', backgroundColor: '#1b1534', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
+  coverImage: { width: '100%', height: '100%' },
+  coverPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6 },
+  coverPlaceholderText: { color: 'rgba(255,255,255,0.7)', fontSize: 12, fontFamily: 'Inter_600SemiBold' },
+  coverBadge: { position: 'absolute', top: 10, right: 10, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12 },
+  coverBadgeText: { color: '#fff', fontSize: 11, fontFamily: 'Inter_600SemiBold' },
+  setupAvatar: { alignSelf: 'center', marginTop: -45, position: 'relative' },
+  cameraButton: { position: 'absolute', bottom: 0, right: 0, width: 30, height: 30, borderRadius: 15, justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#fff' },
+  inputLabel: { fontSize: 13, fontFamily: 'Inter_600SemiBold', marginBottom: 8, marginTop: 12 },
+  authInput: { flexDirection: 'row', alignItems: 'center', height: 50, borderRadius: 16, borderWidth: 1, paddingHorizontal: 16, marginBottom: 12 },
+  authInputText: { flex: 1, marginLeft: 12, fontSize: 14, fontFamily: 'Inter_500Medium' },
   genderRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  genderChip: { paddingHorizontal: 20, paddingVertical: 12, borderRadius: 24 },
-  genderText: { fontSize: 14, fontFamily: 'Inter_600SemiBold' },
-  authPrimary: { flexDirection: 'row', height: 56, borderRadius: 28, justifyContent: 'center', alignItems: 'center', marginTop: 24 },
-  authPrimaryText: { color: '#fff', fontSize: 16, fontFamily: 'Inter_600SemiBold', marginRight: 8 },
+  genderChip: { paddingHorizontal: 20, paddingVertical: 10, borderRadius: 24 },
+  genderText: { fontSize: 13, fontFamily: 'Inter_600SemiBold' },
+  authPrimary: { flexDirection: 'row', height: 50, borderRadius: 25, justifyContent: 'center', alignItems: 'center', marginTop: 20 },
+  authPrimaryText: { color: '#fff', fontSize: 15, fontFamily: 'Inter_600SemiBold', marginRight: 8 },
 });

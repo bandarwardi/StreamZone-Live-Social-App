@@ -97,7 +97,7 @@ export default function UserProfileRoute() {
       
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <View style={styles.headerSection}>
-          <Avatar uri={profile.avatarUrl || 'https://i.pravatar.cc/150?u=' + profile._id} size={90} ring />
+          <Avatar uri={profile.avatarUrl} size={90} ring />
           <Text style={styles.displayName}>{profile.displayName || profile.username}</Text>
           <Text style={styles.username}>@{profile.username}</Text>
           

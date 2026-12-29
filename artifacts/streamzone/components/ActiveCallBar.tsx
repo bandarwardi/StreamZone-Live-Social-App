@@ -41,7 +41,7 @@ export function ActiveCallBar() {
     >
       <View style={styles.content}>
         <View style={styles.pulseIndicator} />
-        <Avatar uri={otherUser?.avatarUrl || 'https://i.pravatar.cc/150'} size={32} ring={false} />
+        <Avatar uri={otherUser?.avatarUrl} size={32} ring={false} />
         <View style={styles.textContainer}>
           <Text style={styles.name} numberOfLines={1}>{otherUser?.displayName || 'User'}</Text>
           <Text style={styles.duration}>Tap to return to call • {formatDuration()}</Text>

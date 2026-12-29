@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, Platform, TextInput, Pressable } from 'react-native';
+import { View, Text, StyleSheet, Platform, TextInput, Pressable, ActivityIndicator } from 'react-native';
 import { useRouter } from 'expo-router';
 import colors from '@/constants/colors';
 import { auth } from '@/services/firebase';
 import { RecaptchaVerifier, signInWithPhoneNumber } from 'firebase/auth';
-import CountryPicker, { CountryCode, Country } from 'react-native-country-picker-modal';
+import CountryPickerModal from '@/components/CountryPickerModal';
+import { CountryItem } from '@/constants/countries';
 import Ionicons from '@expo/vector-icons/Ionicons';
 
 export default function PhoneScreen() {
@@ -13,8 +14,10 @@ export default function PhoneScreen() {
   const [phoneNumber, setPhoneNumber] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
-  const [countryCode, setCountryCode] = useState<CountryCode>('SA');
+  const [countryCode, setCountryCode] = useState('SA');
   const [callingCode, setCallingCode] = useState('966');
+  const [selectedFlag, setSelectedFlag] = useState('🇸🇦');
+  const [isCountryPickerVisible, setIsCountryPickerVisible] = useState(false);
 
   useEffect(() => {
     try {
@@ -82,41 +85,19 @@ export default function PhoneScreen() {
 
         <View style={styles.form}>
           <View style={styles.phoneInputContainer}>
-            <View style={[styles.countryPickerContainer, { backgroundColor: palette.card, borderColor: palette.border }]}>
-              <CountryPicker
-                withFilter
-                withEmoji={false}
-                withFlag
-                withCallingCode
-                withCallingCodeButton
-                withAlphaFilter
-                countryCode={countryCode}
-                onSelect={(country: Country) => {
-                  setCountryCode(country.cca2);
-                  setCallingCode(country.callingCode[0]);
-                }}
-                renderFlagButton={({ onOpen }) => (
-                  <Pressable onPress={onOpen} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Text style={{ fontSize: 16, fontFamily: 'Inter_500Medium', color: palette.foreground }}>
-                      {countryCode}
-                    </Text>
-                    <Text style={{ fontSize: 16, fontFamily: 'Inter_400Regular', color: palette.foreground }}>
-                      +{callingCode}
-                    </Text>
-                  </Pressable>
-                )}
-                theme={{
-                  primaryColor: palette.foreground,
-                  primaryColorVariant: palette.mutedForeground,
-                  backgroundColor: palette.card,
-                  onBackgroundTextColor: palette.foreground,
-                  fontSize: 16,
-                  fontFamily: 'Inter_400Regular',
-                  filterPlaceholderTextColor: palette.mutedForeground,
-                  activeOpacity: 0.7,
-                }}
-              />
-            </View>
+            <Pressable
+              onPress={() => setIsCountryPickerVisible(true)}
+              style={[
+                styles.countryPickerContainer,
+                { backgroundColor: palette.card, borderColor: palette.border },
+              ]}
+            >
+              <Text style={{ fontSize: 20, marginRight: 6 }}>{selectedFlag}</Text>
+              <Text style={{ fontSize: 16, fontFamily: 'Inter_500Medium', color: palette.foreground }}>
+                +{callingCode}
+              </Text>
+              <Ionicons name="chevron-down" size={16} color={palette.mutedForeground} style={{ marginLeft: 6 }} />
+            </Pressable>
             <View style={{ flex: 1 }}>
               <TextInput
                 placeholder="5X XXX XXXX"
@@ -129,12 +110,31 @@ export default function PhoneScreen() {
               />
             </View>
           </View>
+
+          <CountryPickerModal
+            visible={isCountryPickerVisible}
+            onClose={() => setIsCountryPickerVisible(false)}
+            selectedCode={countryCode}
+            onSelect={(country: CountryItem) => {
+              setCountryCode(country.code);
+              setCallingCode(country.callingCode);
+              setSelectedFlag(country.flag);
+            }}
+            palette={palette}
+          />
           
           <Pressable 
             onPress={handleSendCode} 
             disabled={isLoading}
-            style={[styles.authPrimary, { backgroundColor: palette.primary, opacity: isLoading ? 0.7 : 1 }]}>
-            <Text style={styles.authPrimaryText}>Send Code</Text>
+            style={[styles.authPrimary, { backgroundColor: palette.primary, opacity: isLoading ? 0.75 : 1 }]}>
+            {isLoading ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <ActivityIndicator color="#fff" size="small" />
+                <Text style={styles.authPrimaryText}>Sending Code...</Text>
+              </View>
+            ) : (
+              <Text style={styles.authPrimaryText}>Send Code</Text>
+            )}
           </Pressable>
         </View>
       </View>
@@ -195,6 +195,8 @@ const styles = StyleSheet.create({
   },
   countryPickerContainer: {
     height: 56,
+    minWidth: 105,
+    flexDirection: 'row',
     borderWidth: 1,
     borderRadius: 16,
     paddingHorizontal: 12,

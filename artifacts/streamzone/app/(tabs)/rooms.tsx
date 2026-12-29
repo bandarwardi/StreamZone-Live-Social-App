@@ -4,7 +4,7 @@ import { useRouter } from 'expo-router';
 import colors from '@/constants/colors';
 import { BottomNav, Header, Avatar, Icon } from '@/components/StreamZoneApp';
 import { useStreamStore } from '@/store/useStreamStore';
-import { searchUsers } from '@/services/api';
+import { searchUsers, getLiveBroadcasts } from '@/services/api';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function RoomsRoute() {
@@ -14,7 +14,22 @@ export default function RoomsRoute() {
   
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<any[]>([]);
+  const [liveRooms, setLiveRooms] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const fetchLive = async () => {
+      try {
+        const data = await getLiveBroadcasts();
+        if (Array.isArray(data)) {
+          setLiveRooms(data);
+        }
+      } catch (err) {
+        // ignore
+      }
+    };
+    fetchLive();
+  }, []);
 
   // Simple debounce
   useEffect(() => {
@@ -43,7 +58,7 @@ export default function RoomsRoute() {
       style={styles.userCard} 
       onPress={() => router.push({ pathname: '/user-profile/[id]', params: { id: item._id } })}
     >
-      <Avatar uri={item.avatarUrl || 'https://i.pravatar.cc/150?u=' + item._id} size={50} />
+      <Avatar uri={item.avatarUrl} size={50} />
       <View style={styles.userInfo}>
         <Text style={styles.userName}>{item.displayName || item.username}</Text>
         <Text style={styles.userHandle}>@{item.username}</Text>
@@ -54,7 +69,7 @@ export default function RoomsRoute() {
 
   return (
     <View style={styles.container}>
-      <Header title="Search & Connect" palette={colors.dark} />
+      <Header title="Rooms" palette={colors.dark} />
       
       <View style={styles.searchContainer}>
         <View style={styles.searchBar}>
@@ -62,7 +77,7 @@ export default function RoomsRoute() {
           <TextInput 
             value={query} 
             onChangeText={setQuery} 
-            placeholder="Search people..." 
+            placeholder="Search people or rooms..." 
             placeholderTextColor={colors.dark.mutedForeground} 
             style={styles.searchInput} 
             autoCapitalize="none"
@@ -80,19 +95,43 @@ export default function RoomsRoute() {
           <ActivityIndicator size="large" color={colors.dark.primary} style={{ marginTop: 40 }} />
         ) : query.length > 0 && results.length === 0 ? (
           <Text style={styles.emptyText}>No users found.</Text>
-        ) : (
+        ) : query.length > 0 ? (
           <FlatList
             data={results}
             keyExtractor={(item) => item._id}
             renderItem={renderItem}
             contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 100 }}
-            ListEmptyComponent={
-              !query ? (
-                <View style={styles.placeholderState}>
-                  <Icon name="people" size={60} color={colors.dark.border} />
-                  <Text style={styles.placeholderText}>Search for people to follow, message, or call.</Text>
+          />
+        ) : (
+          <FlatList
+            data={liveRooms}
+            keyExtractor={(item) => item._id}
+            renderItem={({ item }) => (
+              <Pressable
+                style={styles.userCard}
+                onPress={() => router.push({ pathname: '/room/[mode]', params: { mode: 'room', broadcastId: item._id, channelName: item.channelName } })}
+              >
+                <Avatar uri={item.coverImage || item.host?.avatarUrl} size={50} />
+                <View style={styles.userInfo}>
+                  <Text style={styles.userName}>{item.title || item.host?.displayName || 'Live Broadcast'}</Text>
+                  <Text style={styles.userHandle}>Host: @{item.host?.username || 'user'} • {item.viewerCount || 0} viewers</Text>
                 </View>
+                <View style={styles.liveBadge}>
+                  <Text style={styles.liveBadgeText}>LIVE</Text>
+                </View>
+              </Pressable>
+            )}
+            contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 100 }}
+            ListHeaderComponent={
+              liveRooms.length > 0 ? (
+                <Text style={styles.sectionHeader}>Active Broadcasts</Text>
               ) : null
+            }
+            ListEmptyComponent={
+              <View style={styles.placeholderState}>
+                <Icon name="people" size={60} color={colors.dark.border} />
+                <Text style={styles.placeholderText}>Search for people to follow, message, or call.</Text>
+              </View>
             }
           />
         )}
@@ -175,5 +214,25 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 16,
     paddingHorizontal: 40,
+  },
+  sectionHeader: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.dark.mutedForeground,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    marginTop: 16,
+    marginBottom: 8,
+  },
+  liveBadge: {
+    backgroundColor: colors.dark.primary,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  liveBadgeText: {
+    color: '#fff',
+    fontSize: 10,
+    fontWeight: '800',
   },
 });

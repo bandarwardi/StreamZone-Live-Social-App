@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, Platform, TextInput, Pressable } from 'react-native';
+import { View, Text, StyleSheet, Platform, TextInput, Pressable, ActivityIndicator } from 'react-native';
 import { useRouter } from 'expo-router';
 import colors from '@/constants/colors';
 import { useAuth } from '@/store/authStore';
@@ -85,8 +85,15 @@ export default function OtpScreen() {
           <Pressable 
             onPress={handleVerify} 
             disabled={isLoading}
-            style={[styles.authPrimary, { backgroundColor: palette.primary, opacity: isLoading ? 0.7 : 1 }]}>
-            <Text style={styles.authPrimaryText}>Verify</Text>
+            style={[styles.authPrimary, { backgroundColor: palette.primary, opacity: isLoading ? 0.75 : 1 }]}>
+            {isLoading ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <ActivityIndicator color="#fff" size="small" />
+                <Text style={styles.authPrimaryText}>Verifying Code...</Text>
+              </View>
+            ) : (
+              <Text style={styles.authPrimaryText}>Verify Code</Text>
+            )}
           </Pressable>
         </View>
       </View>
