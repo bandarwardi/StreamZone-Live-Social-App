@@ -89,7 +89,6 @@ type Screen =
   | 'income'
   | 'history'
   | 'store'
-  | 'free'
   | 'ranking'
   | 'room'
   | 'pk'
@@ -97,6 +96,7 @@ type Screen =
   | 'voice'
   | 'auth'
   | 'setup'
+  | 'settings'
   | 'chat'
   | 'notifications';
 
@@ -1045,12 +1045,12 @@ export function ProfileScreen({ palette, onNavigate, onTheme }: { palette: Theme
       {/* Fixed Header: Outside ScrollView so content never scrolls into system status bar */}
       <View style={[styles.profileTop, { paddingTop: Math.max(insets.top, 14), backgroundColor: palette.background }]}>
         <View style={{ width: 36 }}>
-          <Pressable onPress={() => onNavigate('home')} style={styles.iconButton}>
+          <Pressable onPress={() => onNavigate('home')} style={styles.iconButton} accessibilityRole="button" accessibilityLabel="Go home">
             <Icon name="chevron-back" size={24} color={palette.foreground} />
           </Pressable>
         </View>
         <Text style={[styles.headerTitle, { color: palette.foreground, fontSize: 18, fontWeight: '800' }]}>My Profile</Text>
-        <Pressable onPress={() => onNavigate('setup')} style={[styles.iconButton, { alignItems: 'flex-end' }]}>
+        <Pressable onPress={() => onNavigate('settings')} accessibilityRole="button" accessibilityLabel="Settings" style={[styles.iconButton, { alignItems: 'flex-end' }]}>
           <Icon name="settings-outline" size={22} color={palette.foreground} />
         </Pressable>
       </View>
@@ -1125,25 +1125,16 @@ export function ProfileScreen({ palette, onNavigate, onTheme }: { palette: Theme
           </Pressable>
         </View>
 
-        {/* Stats row with bold numbers and interactive touch */}
+        {/* A dash means the count has not loaded yet */}
         <View style={[styles.stats, { backgroundColor: palette.card, borderColor: palette.border }]}>
           {[
-            ['0', 'Following'],
-            ['0', 'Fans'],
-            ['0', 'Blocked Users'],
-          ].map(([value, label], idx) => (
-            <Pressable
-              key={label}
-              onPress={() => onNavigate('setup')}
-              style={({ pressed }) => [
-                styles.stat,
-                idx === 2 && { borderRightWidth: 0 },
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={[styles.statValue, { color: palette.foreground }]}>{value}</Text>
+            { value: user?.followingCount, label: 'Following' },
+            { value: user?.followerCount, label: 'Fans' },
+          ].map(({ value, label }, idx) => (
+            <View key={label} style={[styles.stat, idx === 1 && { borderRightWidth: 0 }]}>
+              <Text style={[styles.statValue, { color: palette.foreground }]}>{value === undefined ? '–' : value.toLocaleString()}</Text>
               <Text style={[styles.statLabel, { color: palette.mutedText }]}>{label}</Text>
-            </Pressable>
+            </View>
           ))}
         </View>
 
@@ -1254,30 +1245,16 @@ export function ProfileScreen({ palette, onNavigate, onTheme }: { palette: Theme
           </View>
         </View>
 
-        {/* Host & VIP Privilege with radiant jewel-glow icons */}
-        <FeatureSection
-          title="Host & VIP Privilege"
-          palette={palette}
-          items={[
-            { label: 'My Agency', icon: 'people', screen: 'multi', color: '#c084fc', bgColor: 'rgba(168, 85, 247, 0.22)' },
-            { label: 'Host Center', icon: 'videocam', screen: 'setup', color: '#38bdf8', bgColor: 'rgba(56, 189, 248, 0.22)' },
-            { label: 'CP List', icon: 'heart', screen: 'room', color: '#fb7185', bgColor: 'rgba(244, 63, 94, 0.22)' },
-            { label: 'Become VIP', icon: 'sparkles', screen: 'store', color: '#fde047', bgColor: 'rgba(251, 191, 36, 0.22)' },
-          ]}
-          onNavigate={onNavigate}
-        />
-
         {/* My Features with radiant jewel-glow icons */}
         <FeatureSection
           title="My Features"
           palette={palette}
           items={[
             { label: 'My Wallet', icon: 'wallet', screen: 'wallet', color: '#34d399', bgColor: 'rgba(52, 211, 153, 0.22)' },
-            { label: 'Chat Price', icon: 'chatbubbles', screen: 'messages', color: '#d8b4fe', bgColor: 'rgba(216, 180, 254, 0.22)' },
-            { label: 'Daily Tasks', icon: 'calendar', screen: 'free', color: '#fb923c', bgColor: 'rgba(251, 146, 60, 0.22)' },
             { label: 'Store', icon: 'bag-handle', screen: 'store', color: '#22d3ee', bgColor: 'rgba(34, 211, 238, 0.22)' },
+            { label: 'Become VIP', icon: 'sparkles', screen: 'store', color: '#fde047', bgColor: 'rgba(251, 191, 36, 0.22)' },
             { label: 'Top Givers', icon: 'trophy', screen: 'ranking', color: '#facc15', bgColor: 'rgba(250, 204, 21, 0.22)' },
-            { label: 'Settings', icon: 'settings-sharp', screen: 'setup', color: '#cbd5e1', bgColor: 'rgba(203, 213, 225, 0.20)' },
+            { label: 'Settings', icon: 'settings-sharp', screen: 'settings', color: '#cbd5e1', bgColor: 'rgba(203, 213, 225, 0.20)' },
           ]}
           onNavigate={onNavigate}
         />
@@ -2558,20 +2535,6 @@ export function LevelsScreen({ palette, onBack }: { palette: ThemeColors; onBack
   );
 }
 
-export function FreeDiamondsScreen({ palette, onBack }: { palette: ThemeColors; onBack: () => void }) {
-  const [message, setMessage] = useState('');
-  return (
-    <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <Header title="Free Diamonds" palette={palette} onBack={onBack} />
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 112 }}>
-        <Text style={[styles.methodTitle, { color: palette.primary }]}>Method 1:</Text><Text style={[styles.methodCopy, { color: palette.mutedText }]}>Watch a short advertisement video and earn free diamonds instantly. Tap the button below to start watching and receive your reward.</Text>
-        <View style={[styles.rewardCard, { backgroundColor: palette.card }]}><View style={styles.rewardArt}><Icon name="videocam" size={40} color={palette.primary} /><Icon name="diamond" size={44} color={palette.gold} /></View><Text style={[styles.rewardTitle, { color: palette.gold }]}>Watch Video</Text><Text style={[styles.rewardCopy, { color: palette.mutedText }]}>Get free diamonds</Text><Pressable onPress={() => setMessage('Reward added to your balance')} style={[styles.fullButton, { backgroundColor: '#fff', marginTop: 14 }]}><Icon name="play" size={16} color={palette.primary} /><Text style={[styles.fullButtonText, { color: palette.primary }]}>Watch Video Now</Text></Pressable></View>
-        <Text style={[styles.methodTitle, { color: palette.primary, marginTop: 24 }]}>Method 2:</Text><Text style={[styles.methodCopy, { color: palette.mutedText }]}>Invite your friends to join using your referral code. Earn rewards every time your code is used!</Text><View style={[styles.referralCard, { backgroundColor: palette.card }]}><Text style={[styles.referralTitle, { color: palette.gold }]}>REFER A FRIEND</Text><View style={styles.referralPeople}><Icon name="people" size={68} color={palette.primary} /><Icon name="sparkles" size={24} color={palette.gold} /></View><Text style={[styles.referralLabel, { color: palette.mutedText }]}>My Refer Code :</Text><View style={[styles.referralCode, { backgroundColor: palette.panel }]}><Text style={[styles.codeText, { color: palette.primary }]}>WPZCPA120DBM</Text><Icon name="share-social" size={21} color={palette.primary} /><Icon name="copy" size={19} color={palette.primary} /></View></View>{message ? <Text style={[styles.statusText, { color: palette.success }]}>{message}</Text> : null}
-      </ScrollView>
-    </View>
-  );
-}
-
 export function RankingScreen({ palette, onBack }: { palette: ThemeColors; onBack: () => void }) {
   return <LeaderboardScreen palette={palette} onBack={onBack} />;
 }
@@ -3729,7 +3692,7 @@ export default function StreamZoneApp() {
     };
   }, [user]);
 
-  const go = (next: Screen) => { setPreviousScreen(screen); setScreen(next); };
+  const go = (next: Screen) => { if (next === 'settings') { router.push('/settings'); return; } setPreviousScreen(screen); setScreen(next); };
   const openRoom = (mode: RoomMode, broadcastId?: string, channelName?: string) => { 
     setRoomMode(mode); 
     setActiveBroadcastId(broadcastId);
@@ -3768,8 +3731,6 @@ export default function StreamZoneApp() {
       <HistoryScreen palette={palette} onBack={goBack} />
     ) : screen === 'store' ? (
       <StoreScreen palette={palette} onBack={goBack} />
-    ) : screen === 'free' ? (
-      <FreeDiamondsScreen palette={palette} onBack={goBack} />
     ) : screen === 'ranking' ? (
       <RankingScreen palette={palette} onBack={goBack} />
     ) : screen === 'auth' ? (
@@ -4924,7 +4885,6 @@ const styles = StyleSheet.create({
   },
   fullButton: { height: 50, borderRadius: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 7, marginTop: 13 },
   fullButtonText: { color: '#fff', fontSize: 14, fontWeight: '800' },
-  statusText: { textAlign: 'center', fontSize: 12, fontWeight: '700', marginTop: 14 },
   segmented: { borderRadius: 23, padding: 4, flexDirection: 'row', marginBottom: 18 },
   segment: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: 19 },
   segmentText: { fontSize: 12, fontWeight: '800' },
@@ -4935,18 +4895,6 @@ const styles = StyleSheet.create({
   storePrice: { fontSize: 10, fontWeight: '800', marginTop: 7 },
   purchaseButton: { width: '100%', borderRadius: 17, paddingVertical: 9, alignItems: 'center', marginTop: 9 },
   purchaseText: { color: '#fff', fontSize: 12, fontWeight: '800' },
-  methodTitle: { fontSize: 16, fontWeight: '900' },
-  methodCopy: { fontSize: 11, lineHeight: 17, marginTop: 5, marginBottom: 10 },
-  rewardCard: { borderRadius: 19, padding: 15, alignItems: 'center' },
-  rewardArt: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', width: '100%', height: 95 },
-  rewardTitle: { fontSize: 18, fontWeight: '900', marginTop: 8 },
-  rewardCopy: { fontSize: 12, marginTop: 2 },
-  referralCard: { borderRadius: 19, padding: 16, alignItems: 'center' },
-  referralTitle: { fontSize: 23, fontWeight: '900' },
-  referralPeople: { height: 100, flexDirection: 'row', alignItems: 'center', gap: 15 },
-  referralLabel: { alignSelf: 'flex-start', fontSize: 11, marginBottom: 7 },
-  referralCode: { width: '100%', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 15 },
-  codeText: { flex: 1, fontSize: 13, fontWeight: '900' },
   rankingTop: { height: 315, padding: 15 },
   rankTabs: { flexDirection: 'row', justifyContent: 'space-around' },
   rankTab: { color: 'rgba(255,255,255,0.65)', fontSize: 12 },

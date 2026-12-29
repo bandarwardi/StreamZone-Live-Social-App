@@ -23,6 +23,8 @@ type User = {
   displayName?: string;
   coins?: number;
   diamonds?: number;
+  followerCount?: number;
+  followingCount?: number;
   gender?: string;
   birthdate?: string;
   isProfileComplete?: boolean;
