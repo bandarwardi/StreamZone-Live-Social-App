@@ -268,11 +268,6 @@ export const rechargeCoins = async (coins: number, price?: string) => {
   return res.data;
 };
 
-export const convertDiamonds = async (diamonds: number) => {
-  const res = await api.post('/transactions/convert-diamonds', { diamonds });
-  return res.data;
-};
-
 // --- Store: Buy, Equip, Unequip ---
 export const buyStoreItem = async (itemId: string) => {
   const res = await api.post(`/store/buy/${itemId}`);

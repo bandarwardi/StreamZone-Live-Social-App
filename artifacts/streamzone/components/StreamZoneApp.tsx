@@ -46,7 +46,6 @@ import {
   getActivePkLiveBroadcasts,
   getStoreItems,
   rechargeCoins,
-  convertDiamonds,
   buyStoreItem,
   equipStoreItem,
   unequipStoreItem,
@@ -57,6 +56,16 @@ import {
   TransactionRecord,
   CoinPackageItem,
 } from '@/services/api';
+import {
+  confirmConversion,
+  conversionQuote,
+  conversionSettings,
+  newConversion,
+  recoverConversion,
+  type ConversionReceipt,
+  type ConversionSettings,
+  type PendingConversion,
+} from '@/services/conversions';
 import { StartRoomBottomSheet } from './StartRoomBottomSheet';
 import { socketService } from '@/services/socketService';
 import { useAuth } from '@/store/authStore';
@@ -1607,59 +1616,125 @@ export function WalletScreen({ palette, onBack, onNavigate }: { palette: ThemeCo
   );
 }
 
-export function IncomeScreen({ palette, onBack, onNavigate }: { palette: ThemeColors; onBack: () => void; onNavigate?: (screen: Screen) => void }) {
+type IncomeScreenProps = { palette: ThemeColors; onBack: () => void; onNavigate?: (screen: Screen) => void };
+
+export function IncomeScreen(props: IncomeScreenProps) {
+  const { user } = useAuth();
+  const account = user?._id ?? '';
+  // Remount per account so a quote or receipt never carries over to another user.
+  return <IncomeContent key={account} account={account} {...props} />;
+}
+
+function IncomeContent({ account, palette, onBack, onNavigate }: IncomeScreenProps & { account: string }) {
   const diamonds = useStreamStore((state) => state.diamonds);
-  const setBalances = useStreamStore((state: any) => state.setBalances);
-  const [amount, setAmount] = useState('100');
-  const [status, setStatus] = useState('');
+  const setBalances = useStreamStore((state) => state.setBalances);
+  const [amount, setAmount] = useState('');
+  const [status, setStatus] = useState<{ text: string; success?: boolean } | null>(null);
+  const [settings, setSettings] = useState<ConversionSettings | null>(null);
+  const [quote, setQuote] = useState<PendingConversion | null>(null);
+  const [pending, setPending] = useState<PendingConversion | null>(null);
   const [loading, setLoading] = useState(false);
-  const [exchangeRate, setExchangeRate] = useState(10);
+  const busy = useRef(false);
+  const mounted = useRef(true);
+
+  const showReceipt = (receipt: ConversionReceipt) => {
+    setAmount('');
+    setStatus({
+      success: true,
+      text: `Converted ${receipt.diamonds.toLocaleString()} diamonds to ${receipt.coins.toLocaleString()} coins.`,
+    });
+  };
+
+  // Settle any unconfirmed request first, so the balances loaded after it are current.
+  const sync = async () => {
+    const recovered = await recoverConversion(account);
+    if (!mounted.current) return;
+    setPending(recovered.pending);
+    if (recovered.receipt) showReceipt(recovered.receipt);
+    const next = await conversionSettings(account);
+    if (!mounted.current) return;
+    setSettings(next);
+    setBalances({ coins: next.coins, diamonds: next.diamonds });
+  };
+
+  const run = async (task: () => Promise<void>) => {
+    if (!account || busy.current) return;
+    busy.current = true;
+    setLoading(true);
+    try {
+      await task();
+    } catch (e: any) {
+      if (mounted.current) setStatus({ text: String(e.response?.data?.message || e.message || 'Conversion unavailable.') });
+    } finally {
+      busy.current = false;
+      if (mounted.current) setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    getEconomySettings().then((eco) => {
-      if (eco && eco.diamondExchangeRate) {
-        setExchangeRate(eco.diamondExchangeRate);
-      }
-    });
+    mounted.current = true;
+    void run(sync);
+    return () => {
+      mounted.current = false;
+    };
   }, []);
 
-  const parsedAmount = parseInt(amount, 10);
-  const validAmount = !isNaN(parsedAmount) && parsedAmount > 0;
-  const convertedCoins = validAmount ? parsedAmount * exchangeRate : 0;
+  const policy = settings?.enabled === true ? settings : null;
+  const reviewed = pending ?? quote;
+  const parsedAmount = Number(amount);
+  const validAmount =
+    !!policy &&
+    Number.isSafeInteger(parsedAmount) &&
+    parsedAmount >= policy.minimum &&
+    parsedAmount <= policy.available &&
+    parsedAmount % policy.rateDiamonds === 0;
+  const convertedCoins = reviewed?.coins ?? (validAmount ? (parsedAmount / policy.rateDiamonds) * policy.rateCoins : 0);
+  const smallest = policy ? Math.ceil(policy.minimum / policy.rateDiamonds) * policy.rateDiamonds : 0;
+  const presets = policy ? [1, 5, 10, 25].map((n) => n * smallest).filter((n) => n <= policy.available) : [];
 
-  const handleConvert = async () => {
-    const num = parseInt(amount, 10);
-    if (isNaN(num) || num <= 0) {
-      setStatus('Please enter a valid amount of diamonds');
+  const refresh = () => {
+    setStatus(null);
+    void run(sync);
+  };
+
+  const handleReview = () => {
+    Keyboard.dismiss();
+    if (!validAmount) {
+      setStatus({ text: 'Enter an amount within the limits shown above.' });
       return;
     }
-    if (num > diamonds) {
-      setStatus('Insufficient diamonds balance');
-      return;
-    }
+    setStatus(null);
+    void run(async () => {
+      const fresh = await conversionQuote(account, parsedAmount);
+      if (mounted.current) setQuote(newConversion(fresh));
+    });
+  };
 
-    try {
-      setLoading(true);
-      const res = await convertDiamonds(num);
-      if (res && res.success) {
-        setBalances({ coins: res.coins, diamonds: res.diamonds });
-        setStatus(`Successfully converted ${num.toLocaleString()} diamonds to ${(num * exchangeRate).toLocaleString()} coins!`);
+  const handleConfirm = () => {
+    if (!reviewed) return;
+    setStatus(null);
+    void run(async () => {
+      try {
+        const receipt = await confirmConversion(reviewed);
+        if (!mounted.current) return;
+        setPending(null);
+        setBalances({ coins: receipt.coinsAfter, diamonds: receipt.diamondsAfter });
+        showReceipt(receipt);
+      } catch (e: any) {
+        if (!mounted.current) return;
+        // Keep the request on screen until the resync shows whether it is still unresolved.
+        setPending(reviewed);
+        setStatus({ text: e.message || 'Conversion failed' });
       }
-    } catch (e: any) {
-      setStatus(e.response?.data?.message || 'Conversion failed');
-    } finally {
-      setLoading(false);
-    }
+      setQuote(null);
+      // The outcome above is already shown; a failed resync must not replace it.
+      await sync().catch(() => {});
+    });
   };
 
   const setPresetAmount = (preset: number) => {
     setAmount(preset.toString());
-    setStatus('');
-  };
-
-  const handleMax = () => {
-    setAmount(diamonds.toString());
-    setStatus('');
+    setStatus(null);
   };
 
   return (
@@ -1697,7 +1772,11 @@ export function IncomeScreen({ palette, onBack, onNavigate }: { palette: ThemeCo
               <View style={styles.incomeExchangeRatePill}>
                 <Icon name="repeat" size={12} color="#38bdf8" />
                 <Text style={styles.incomeExchangeRateText}>
-                  1 <Text style={{ color: '#38bdf8' }}>Diamond</Text> = {exchangeRate} <Text style={{ color: '#fbbf24' }}>Coins</Text>
+                  {policy ? (
+                    <>
+                      {policy.rateDiamonds.toLocaleString()} <Text style={{ color: '#38bdf8' }}>Diamonds</Text> = {policy.rateCoins.toLocaleString()} <Text style={{ color: '#fbbf24' }}>Coins</Text>
+                    </>
+                  ) : settings ? 'Conversions are paused' : loading ? 'Loading rate...' : 'Rate unavailable'}
                 </Text>
               </View>
             </View>
@@ -1713,47 +1792,82 @@ export function IncomeScreen({ palette, onBack, onNavigate }: { palette: ThemeCo
         <View style={styles.convertStudioCard}>
           <Text style={styles.studioTitle}>Convert Diamonds to Coins</Text>
 
-          <View style={styles.convertInputRow}>
-            <View style={styles.convertInputIconBadge}>
-              <Icon name="diamond" size={18} color="#38bdf8" />
-            </View>
-            <TextInput
-              value={amount}
-              onChangeText={(text) => {
-                setAmount(text);
-                setStatus('');
-              }}
-              keyboardType="number-pad"
-              placeholder="0"
-              placeholderTextColor="rgba(255,255,255,0.3)"
-              style={styles.convertInputField}
-            />
-            <Pressable onPress={handleMax} style={styles.convertMaxBtn}>
-              <Text style={styles.convertMaxBtnText}>MAX</Text>
-            </Pressable>
-          </View>
-
-          <View style={styles.convertChipsRow}>
-            {[100, 500, 1000, 2500].map((preset) => (
-              <Pressable
-                key={preset}
-                onPress={() => setPresetAmount(preset)}
-                style={[
-                  styles.convertChip,
-                  amount === preset.toString() && styles.convertChipActive,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.convertChipText,
-                    amount === preset.toString() && styles.convertChipTextActive,
-                  ]}
-                >
-                  {preset.toLocaleString()}
+          {reviewed ? (
+            <View style={{ gap: 10, marginBottom: 14 }}>
+              {[
+                ['Diamonds to convert', reviewed.diamonds.toLocaleString()],
+                ['Exchange rate', `${reviewed.rateDiamonds.toLocaleString()} diamonds = ${reviewed.rateCoins.toLocaleString()} coins`],
+                ...(pending
+                  ? []
+                  : [
+                      ['Diamonds after', reviewed.diamondsAfter.toLocaleString()],
+                      ['Coins after', reviewed.coinsAfter.toLocaleString()],
+                    ]),
+              ].map(([label, value]) => (
+                <View key={label} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                  <Text style={styles.convertPreviewLabel}>{label}</Text>
+                  <Text style={[styles.convertPreviewLabel, { color: '#fff' }]}>{value}</Text>
+                </View>
+              ))}
+              {pending ? (
+                <Text style={styles.convertPreviewLabel}>
+                  This conversion is awaiting confirmation. Retrying uses the same request, so you are not charged twice.
                 </Text>
-              </Pressable>
-            ))}
-          </View>
+              ) : null}
+            </View>
+          ) : (
+            <>
+              <View style={styles.convertInputRow}>
+                <View style={styles.convertInputIconBadge}>
+                  <Icon name="diamond" size={18} color="#38bdf8" />
+                </View>
+                <TextInput
+                  value={amount}
+                  onChangeText={(text) => {
+                    setAmount(text.replace(/[^0-9]/g, ''));
+                    setStatus(null);
+                  }}
+                  editable={!!policy && !loading}
+                  maxLength={16}
+                  keyboardType="number-pad"
+                  placeholder="0"
+                  placeholderTextColor="rgba(255,255,255,0.3)"
+                  style={styles.convertInputField}
+                />
+                <Pressable
+                  onPress={() => setPresetAmount(policy?.available ?? 0)}
+                  disabled={loading || !policy?.available}
+                  style={styles.convertMaxBtn}
+                >
+                  <Text style={styles.convertMaxBtnText}>MAX</Text>
+                </Pressable>
+              </View>
+
+              {policy ? (
+                <Text style={[styles.convertPreviewLabel, { marginBottom: 12 }]}>
+                  Min {policy.minimum.toLocaleString()} · Max {policy.maximum.toLocaleString()} · Multiples of {policy.rateDiamonds.toLocaleString()}
+                  {'\n'}Available to convert {policy.available.toLocaleString()} · Daily remaining {policy.remaining.toLocaleString()}
+                </Text>
+              ) : null}
+
+              {presets.length > 0 ? (
+                <View style={styles.convertChipsRow}>
+                  {presets.map((preset) => (
+                    <Pressable
+                      key={preset}
+                      disabled={loading}
+                      onPress={() => setPresetAmount(preset)}
+                      style={[styles.convertChip, amount === preset.toString() && styles.convertChipActive]}
+                    >
+                      <Text style={[styles.convertChipText, amount === preset.toString() && styles.convertChipTextActive]}>
+                        {preset.toLocaleString()}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+            </>
+          )}
 
           <View style={styles.convertPreviewBar}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1767,7 +1881,7 @@ export function IncomeScreen({ palette, onBack, onNavigate }: { palette: ThemeCo
           </View>
 
           <Pressable
-            onPress={handleConvert}
+            onPress={reviewed ? handleConfirm : policy ? handleReview : refresh}
             disabled={loading}
             style={({ pressed }) => [styles.convertActionBtn, pressed && styles.pressed]}
           >
@@ -1782,14 +1896,26 @@ export function IncomeScreen({ palette, onBack, onNavigate }: { palette: ThemeCo
               ) : (
                 <>
                   <Icon name="swap-horizontal" size={18} color="#fff" />
-                  <Text style={styles.convertActionText}>Convert to Coins</Text>
+                  <Text style={styles.convertActionText}>
+                    {pending ? 'Retry Same Conversion' : quote ? 'Confirm Conversion' : policy ? 'Review Conversion' : 'Refresh'}
+                  </Text>
                 </>
               )}
             </LinearGradient>
           </Pressable>
 
+          {reviewed ? (
+            <Pressable
+              onPress={pending ? refresh : () => setQuote(null)}
+              disabled={loading}
+              style={({ pressed }) => [styles.cashOutActionBtn, { marginBottom: 10 }, pressed && styles.pressed]}
+            >
+              <Text style={styles.cashOutActionText}>{pending ? 'Check Status' : 'Edit Amount'}</Text>
+            </Pressable>
+          ) : null}
+
           <Pressable
-            onPress={() => setStatus('Cash out is available for verified hosts. Minimum balance: 5,000 Diamonds.')}
+            onPress={() => setStatus({ text: 'Cash out is available for verified hosts. Minimum balance: 5,000 Diamonds.' })}
             style={({ pressed }) => [styles.cashOutActionBtn, pressed && styles.pressed]}
           >
             <Icon name="cash-outline" size={18} color="#38bdf8" />
@@ -1799,17 +1925,17 @@ export function IncomeScreen({ palette, onBack, onNavigate }: { palette: ThemeCo
           {status ? (
             <View style={styles.incomeStatusWrap}>
               <Icon
-                name={status.includes('Successfully') ? 'checkmark-circle' : 'information-circle'}
+                name={status.success ? 'checkmark-circle' : 'information-circle'}
                 size={16}
-                color={status.includes('Successfully') ? '#10b981' : '#f59e0b'}
+                color={status.success ? '#10b981' : '#f59e0b'}
               />
               <Text
                 style={[
                   styles.incomeStatusText,
-                  { color: status.includes('Successfully') ? '#10b981' : '#f59e0b' },
+                  { color: status.success ? '#10b981' : '#f59e0b' },
                 ]}
               >
-                {status}
+                {status.text}
               </Text>
             </View>
           ) : null}
