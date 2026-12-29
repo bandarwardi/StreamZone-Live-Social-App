@@ -42,6 +42,10 @@ function RootLayoutNav() {
       <Stack.Screen name="setup" />
       <Stack.Screen name="chat/[id]" />
       <Stack.Screen name="call/[id]" />
+      <Stack.Screen name="history" />
+      <Stack.Screen name="withdrawals/index" />
+      <Stack.Screen name="withdrawals/new" />
+      <Stack.Screen name="withdrawals/methods" />
       <Stack.Screen name="withdrawals/[id]" />
     </Stack>
     <GlobalCallListener />

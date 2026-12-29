@@ -1616,7 +1616,7 @@ export function WalletScreen({ palette, onBack, onNavigate }: { palette: ThemeCo
   );
 }
 
-type IncomeScreenProps = { palette: ThemeColors; onBack: () => void; onNavigate?: (screen: Screen) => void };
+type IncomeScreenProps = { palette: ThemeColors; onBack: () => void; onNavigate?: (screen: Screen) => void; onCashOut: () => void };
 
 export function IncomeScreen(props: IncomeScreenProps) {
   const { user } = useAuth();
@@ -1625,7 +1625,7 @@ export function IncomeScreen(props: IncomeScreenProps) {
   return <IncomeContent key={account} account={account} {...props} />;
 }
 
-function IncomeContent({ account, palette, onBack, onNavigate }: IncomeScreenProps & { account: string }) {
+function IncomeContent({ account, palette, onBack, onNavigate, onCashOut }: IncomeScreenProps & { account: string }) {
   const diamonds = useStreamStore((state) => state.diamonds);
   const setBalances = useStreamStore((state) => state.setBalances);
   const [amount, setAmount] = useState('');
@@ -1915,7 +1915,7 @@ function IncomeContent({ account, palette, onBack, onNavigate }: IncomeScreenPro
           ) : null}
 
           <Pressable
-            onPress={() => setStatus({ text: 'Cash out is available for verified hosts. Minimum balance: 5,000 Diamonds.' })}
+            onPress={onCashOut}
             style={({ pressed }) => [styles.cashOutActionBtn, pressed && styles.pressed]}
           >
             <Icon name="cash-outline" size={18} color="#38bdf8" />
@@ -3671,6 +3671,7 @@ function ConfettiPiece({ index }: { index: number }) {
 }
 
 export default function StreamZoneApp() {
+  const router = useRouter();
   const { width } = useWindowDimensions();
   const { user, isInitializing } = useAuth();
   const [screen, setScreen] = useState<Screen>('home');
@@ -3762,7 +3763,7 @@ export default function StreamZoneApp() {
     ) : screen === 'wallet' ? (
       <WalletScreen palette={palette} onBack={goBack} onNavigate={go} />
     ) : screen === 'income' ? (
-      <IncomeScreen palette={palette} onBack={goBack} onNavigate={go} />
+      <IncomeScreen palette={palette} onBack={goBack} onNavigate={go} onCashOut={() => router.push('/withdrawals/new')} />
     ) : screen === 'history' ? (
       <HistoryScreen palette={palette} onBack={goBack} />
     ) : screen === 'store' ? (
